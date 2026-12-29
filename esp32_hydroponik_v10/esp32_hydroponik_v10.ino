@@ -175,7 +175,7 @@ void IRAM_ATTR isrNext() {
 }
 
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
-void cetakBaris(int y, const char* teks) {
+void cetakBaris(int y, const char* teks, bool izinkanScroll = false) {
   if (!lcdTerhubung || !lcd || y < 0 || y > 1) return;
   static String teksLama[2] = {"", ""};
   static int pos[2] = {0, 0};
@@ -183,7 +183,7 @@ void cetakBaris(int y, const char* teks) {
   static unsigned long tGeser[2] = {0, 0};
 
   int len = strlen(teks);
-  if (len <= 16) {
+  if (!izinkanScroll || len <= 16) {
     teksLama[y] = "";
     pos[y] = 0;
     char buf[17];
@@ -1076,8 +1076,10 @@ void tampilLCD() {
       case SET_KELUAR:   snprintf(baris0, 48, "20.Keluar Menu");   snprintf(baris1, 48, "OK=keluar"); break;
     }
   }
-  cetakBaris(0, baris0);
-  cetakBaris(1, baris1);
+  bool scroll0 = (!sedangIdle && !okDitahan && !portalAktif && !sedangCekAwal);
+  bool scroll1 = (!sedangIdle && !okDitahan && !portalAktif && !sedangCekAwal && !diSetting && halUtama == 2);
+  cetakBaris(0, baris0, scroll0);
+  cetakBaris(1, baris1, scroll1);
 }
 
 void cetakLogSerial() {
