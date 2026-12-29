@@ -948,7 +948,7 @@ void cetakLogSerial() {
 
 // -------------------- SETUP & LOOP --------------------------------------
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(9600);
   for (int p : {PIN_RELAY1, PIN_RELAY2}) { digitalWrite(p, RELAY_OFF); pinMode(p, OUTPUT); }
   for (int p : {PIN_BUZZER, PIN_LED_M, PIN_LED_H}) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
   for (int p : PIN_TOMBOL) pinMode(p, INPUT_PULLUP);
