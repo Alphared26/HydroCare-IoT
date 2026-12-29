@@ -146,6 +146,17 @@ unsigned long tKlikOkPertama = 0;
 int jmlKlikOk = 0;
 bool okDitahan = false, okPanjangDieksekusi = false;
 
+volatile bool btnTekanIsr[2] = {false, false};
+volatile unsigned long tIsrBtn[2] = {0, 0};
+void IRAM_ATTR isrPrev() {
+  unsigned long now = millis();
+  if (now - tIsrBtn[0] > 180) { tIsrBtn[0] = now; btnTekanIsr[0] = true; }
+}
+void IRAM_ATTR isrNext() {
+  unsigned long now = millis();
+  if (now - tIsrBtn[1] > 180) { tIsrBtn[1] = now; btnTekanIsr[1] = true; }
+}
+
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
 void cetakBaris(int y, const char* teks) {
   if (!lcdTerhubung || !lcd) return;
@@ -377,8 +388,9 @@ void aksiOkTahan3Detik() {
 }
 
 void kelolaTombol() {
-  int prev = bacaTombol(0);
-  int next = bacaTombol(1);
+  int prev = 0, next = 0;
+  if (btnTekanIsr[0]) { btnTekanIsr[0] = false; prev = 1; }
+  if (btnTekanIsr[1]) { btnTekanIsr[1] = false; next = 1; }
   int ok   = bacaTombol(2);
 
   if (prev || next || ok) tAksi = millis();
@@ -551,10 +563,11 @@ void kelolaJaringan() {
   if (!cfg.wifiAktif) return;
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (millis() - tWifiCoba > 8000) {
+    if (tWifiCoba == 0 || millis() - tWifiCoba > 25000) {
       tWifiCoba = millis();
       Serial.print("[WIFI] Menyambung ke "); Serial.println(wifiSsid);
       WiFi.mode(WIFI_STA);
+      WiFi.setAutoReconnect(true);
       WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     }
     return;
@@ -562,7 +575,7 @@ void kelolaJaringan() {
 
   if (!cfg.mqttAktif) return;
 
-  if (!mqtt.connected() && (millis() - tMqttCoba > 6000)) {
+  if (!mqtt.connected() && (tMqttCoba == 0 || millis() - tMqttCoba > 10000)) {
     tMqttCoba = millis();
     String cid = String("hydrocare-") + DEVICE_ID + "-" + String(random(0xffff), HEX);
     Serial.print("[MQTT] Menyambung ke "); Serial.println(MQTT_HOST);
@@ -859,10 +872,12 @@ void cetakLogSerial() {
 
 // -------------------- SETUP & LOOP --------------------------------------
 void setup() {
-  Serial.begin(9600);
+  Serial.begin(115200);
   for (int p : {PIN_RELAY1, PIN_RELAY2}) { digitalWrite(p, RELAY_OFF); pinMode(p, OUTPUT); }
   for (int p : {PIN_BUZZER, PIN_LED_M, PIN_LED_H}) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
   for (int p : PIN_TOMBOL) pinMode(p, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_TOMBOL[0]), isrPrev, FALLING);
+  attachInterrupt(digitalPinToInterrupt(PIN_TOMBOL[1]), isrNext, FALLING);
 
   Wire.begin(21, 22);
   pref.begin("hidro");
@@ -870,6 +885,8 @@ void setup() {
 
   snprintf(topicTele, sizeof(topicTele), "hydrocare/%s/telemetry", DEVICE_ID);
   snprintf(topicCmd, sizeof(topicCmd), "hydrocare/%s/cmd", DEVICE_ID);
+  wifiClient.setTimeout(1);
+  mqtt.setSocketTimeout(1);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   mqtt.setBufferSize(512);
