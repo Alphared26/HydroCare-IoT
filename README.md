@@ -15,7 +15,14 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
   - **Hal 2:** Status WiFi, MQTT, RSSI, nama SSID aktif, atau detail error WiFi (`SSID TDK ADA!` / `SANDI WIFI SALAH`).
   - **Hal 3:** Batas suhu & ambang tandon aktif + Uptime ESP32.
 - **Mode Idle / Hemat Layar LCD:** Setelah tidak disentuh (default `60 detik`), layar masuk mode idle menampilkan jam & tanggal WIB (sinkron NTP otomatis) dengan opsi lampu latar mati/nyala. Bisa diatur di LCD atau Web.
+- **Running Text Otomatis:** Baris LCD yang lebih dari 16 karakter otomatis berjalan (marquee) tanpa mengganggu baris lain yang `<= 16` karakter.
 - **Portal Setup WiFi AP (`HydroCare-Setup`):** Scan WiFi sekitar & simpan SSID/sandi permanen ke NVS lewat browser di `192.168.4.1`.
+- **Telemetry Real-Time:** Pembacaan sensor tiap `300 ms` (DS18B20 10-bit) dan kirim MQTT instan (`250 ms` min gap) saat ada perubahan pompa/alarm/sensor, dengan heartbeat tiap `1 detik`.
+
+### Failsafe Multi-Alarm (Kondisi Simultan)
+- **Proteksi Pompa:** Jika `Tandon Kosong`, Pompa 1 & Pompa 2 dipaksa **MATI** (walau `Air Panas` aktif atau mode manual `ON`). Jika `Media Mampet`, Pompa 1 dipaksa **MATI**.
+- **Tampilan LCD:** Jika lebih dari 1 error terjadi bersamaan, baris 0 otomatis menampilkan running text seluruh error aktif (`BAHAYA(n): ...`).
+- **LED & Buzzer:** Jika >= 2 alarm krusial aktif bersamaan, LED Merah berkedip ultra-cepat (`80 ms`). Jika muncul alarm krusial baru saat mode Silent (`snooze`), snooze otomatis dibatalkan agar buzzer berbunyi kembali.
 
 ### Fungsi Tombol Fisik (Bebas Tabrakan)
 
@@ -40,6 +47,7 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 | **Krusial: Tandon Kosong (`DRY_RUN`)** | Mati | Kedip cepat terus (150 ms) | **Bunyi** |
 | **Krusial: Media Mampet (`NO_FLOW`)** | Mati | Kedip 2x cepat + jeda | **Bunyi** |
 | **Krusial: Media Kering (`MEDIA_DRY`)** | Mati | Kedip 3x cepat + jeda | **Bunyi** |
+| **Multi-Krusial (>= 2 error krusial)** | Mati | Kedip ultra-cepat (80 ms) | **Bunyi** |
 
 ### Web Dashboard (`app/`)
 - **Monitoring:** Suhu air (`°C`), sensor tandon (`ADC`), sensor media (`ADC`), sinyal WiFi (`dBm`), grafik tren real-time, status pompa, alarm aktif, dan JSON Serial Monitor.
