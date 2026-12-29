@@ -20,6 +20,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <PubSubClient.h>
+#include <time.h>
 
 // -------------------- KONFIGURASI WIFI & MQTT ---------------------------
 const char* DEFAULT_WIFI_SSID = "Alphared";
@@ -85,6 +86,8 @@ enum {
   SET_WIFI,
   SET_WIFI_AP,
   SET_MQTT,
+  SET_IDLE_DTK,
+  SET_IDLE_MODE,
   SET_RESET,
   SET_KELUAR,
   JML_SET
@@ -95,6 +98,7 @@ const char  HURUF_MODE[] = {'A', '1', '0'};
 const char* NAMA_ONOFF[] = {"OFF", "ON"};
 const char* NADA_ALARM[] = {"Beep", "Cepat", "Sirene", "Dobel"};
 const char* NADA_START[] = {"Naik", "Turun", "Ceria", "Senyap"};
+const char* MODE_IDLE[]  = {"Gelap+Jam", "Nyala+Jam", "Gelap+Ring"};
 
 // -------------------- STRUKTUR PENGATURAN (TERSIMPAN DI NVS) ------------
 struct Config {
@@ -112,7 +116,12 @@ struct Config {
   int   nadaStart;       // 0 - 3
   int   wifiAktif;       // 0=OFF, 1=ON
   int   mqttAktif;       // 0=OFF, 1=ON
+  int   idleDtk;         // 0=Mati, 15 - 300 detik
+  int   idleMode;        // 0=Gelap+Jam, 1=Nyala+Jam, 2=Gelap+Ringkas
 } cfg;
+
+bool lcdBacklightOn = true;
+bool ntpSudahInit   = false;
 
 // Status diagnostik koneksi saat startup
 bool lcdTerhubung  = false;
@@ -232,12 +241,14 @@ void setDefaultConfig() {
   cfg.nadaStart      = 0;     // Naik
   cfg.wifiAktif      = 1;     // ON
   cfg.mqttAktif      = 1;     // ON
+  cfg.idleDtk        = 60;    // 60 detik (1 menit)
+  cfg.idleMode       = 0;     // Gelap+Jam
 }
 
 void muatSetting() {
   cfg.modeP1         = pref.getInt("mP1", 0) % 3;
   cfg.modeP2         = pref.getInt("mP2", 0) % 3;
-  cfg.batasSuhu      = pref.getFloat("batas", 30.0f);
+  cfg.batasSuhu      = pref.getFloat("batas", 28.0f);
   cfg.tundaPanasDtk  = pref.getInt("dPan", 7);
   cfg.tundaDinginDtk = pref.getInt("dDin", 5);
   cfg.mediaKering    = pref.getInt("mKer", 500);
@@ -249,6 +260,8 @@ void muatSetting() {
   cfg.nadaStart      = pref.getInt("start", 0) % 4;
   cfg.wifiAktif      = pref.getInt("wOn", 1) % 2;
   cfg.mqttAktif      = pref.getInt("qOn", 1) % 2;
+  cfg.idleDtk        = constrain(pref.getInt("iDtk", 60), 0, 300);
+  cfg.idleMode       = pref.getInt("iMod", 0) % 3;
   wifiSsid           = pref.getString("wSsid", DEFAULT_WIFI_SSID);
   wifiPass           = pref.getString("wPass", DEFAULT_WIFI_PASS);
 }
@@ -268,6 +281,8 @@ void simpanSetting() {
   pref.putInt("start", cfg.nadaStart);
   pref.putInt("wOn", cfg.wifiAktif);
   pref.putInt("qOn", cfg.mqttAktif);
+  pref.putInt("iDtk", cfg.idleDtk);
+  pref.putInt("iMod", cfg.idleMode);
   triggerLedSave();
   Serial.println("[MENU] Pengaturan disimpan ke NVS");
 }
@@ -310,6 +325,12 @@ void ubahNilaiSetting(int arah) {
     case SET_MQTT:
       cfg.mqttAktif = !cfg.mqttAktif;
       if (!cfg.mqttAktif) mqtt.disconnect();
+      break;
+    case SET_IDLE_DTK:
+      cfg.idleDtk = constrain(cfg.idleDtk + 15 * arah, 0, 300);
+      break;
+    case SET_IDLE_MODE:
+      cfg.idleMode = (cfg.idleMode + 3 + arah) % 3;
       break;
   }
 }
@@ -393,7 +414,18 @@ void kelolaTombol() {
   if (btnTekanIsr[1]) { btnTekanIsr[1] = false; next = 1; }
   int ok   = bacaTombol(2);
 
-  if (prev || next || ok) tAksi = millis();
+  if (prev || next || ok) {
+    bool baruBangun = (cfg.idleDtk > 0 && !diSetting && !portalAktif && !sedangCekAwal && (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
+    tAksi = millis();
+    if (!lcdBacklightOn && lcdTerhubung && lcd) {
+      lcd->backlight();
+      lcdBacklightOn = true;
+    }
+    if (baruBangun) {
+      bunyiKlik();
+      return;
+    }
+  }
 
   if (ok == 1) { okDitahan = true; okPanjangDieksekusi = false; tOkTekan = millis(); bunyiKlik(); }
   if (okDitahan && !okPanjangDieksekusi && (millis() - tOkTekan >= LAMA_TAHAN_MS)) {
@@ -465,6 +497,8 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
         else if (!strcmp(k, "dMam")) cfg.tundaMampetDtk = constrain((int)v, 5, 120);
         else if (!strcmp(k, "alm"))  cfg.nadaAlarm      = constrain((int)v, 0, 3);
         else if (!strcmp(k, "str"))  cfg.nadaStart      = constrain((int)v, 0, 3);
+        else if (!strcmp(k, "iDtk")) cfg.idleDtk        = constrain((int)v, 0, 300);
+        else if (!strcmp(k, "iMod")) cfg.idleMode       = constrain((int)v, 0, 2);
       }
       p = strtok(nullptr, ",");
     }
@@ -576,6 +610,12 @@ void kelolaJaringan() {
     return;
   }
 
+  if (!ntpSudahInit) {
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    ntpSudahInit = true;
+    Serial.println("[NTP] Sinkronisasi jam WIB dimulai");
+  }
+
   if (!cfg.mqttAktif) return;
 
   if (!mqtt.connected() && (tMqttCoba == 0 || millis() - tMqttCoba > 10000)) {
@@ -599,17 +639,18 @@ void kirimTelemetryMqtt() {
 
   int levelPct = constrain((int)((nilaiTandon * 100L) / 4095L), 0, 100);
 
-  char buf[384];
+  char buf[440];
   snprintf(buf, sizeof(buf),
     "{\"device\":\"%s\",\"temp\":%.1f,\"level\":%d,\"media\":%d,\"tandon\":%d,"
     "\"relay\":[%d,%d,0,0],\"override\":[%d,%d,0,0],\"alarm\":\"%s\",\"rssi\":%d,"
-    "\"cfg\":{\"suhu\":%.1f,\"dPan\":%d,\"dDin\":%d,\"mKer\":%d,\"mPen\":%d,\"tKos\":%d,\"dKer\":%d,\"dMam\":%d,\"alm\":%d,\"str\":%d}}",
+    "\"cfg\":{\"suhu\":%.1f,\"dPan\":%d,\"dDin\":%d,\"mKer\":%d,\"mPen\":%d,\"tKos\":%d,\"dKer\":%d,\"dMam\":%d,\"alm\":%d,\"str\":%d,\"iDtk\":%d,\"iMod\":%d}}",
     DEVICE_ID, suhuAir, levelPct, nilaiMedia, nilaiTandon,
     p1Hidup, p2Hidup, cfg.modeP1, cfg.modeP2,
     kodeAlarmMqtt(), WiFi.RSSI(),
     cfg.batasSuhu, cfg.tundaPanasDtk, cfg.tundaDinginDtk,
     cfg.mediaKering, cfg.mediaPenuh, cfg.tandonKosong,
-    cfg.tundaKeringDtk, cfg.tundaMampetDtk, cfg.nadaAlarm, cfg.nadaStart
+    cfg.tundaKeringDtk, cfg.tundaMampetDtk, cfg.nadaAlarm, cfg.nadaStart,
+    cfg.idleDtk, cfg.idleMode
   );
   mqtt.publish(topicTele, buf);
   Serial.print("[MQTT PUB] "); Serial.println(buf);
@@ -780,6 +821,15 @@ void tampilLCD() {
 
   char baris0[24] = "", baris1[24] = "";
 
+  bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !portalAktif && !sedangCekAwal && !okDitahan &&
+                    (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
+  bool mauBacklight = !(sedangIdle && (cfg.idleMode == 0 || cfg.idleMode == 2));
+  if (lcdTerhubung && lcd && mauBacklight != lcdBacklightOn) {
+    lcdBacklightOn = mauBacklight;
+    if (lcdBacklightOn) lcd->backlight();
+    else lcd->noBacklight();
+  }
+
   if (okDitahan && !okPanjangDieksekusi && (millis() - tOkTekan > 400)) {
     snprintf(baris0, 24, sedangCekAwal ? "Bypass sensor..." : "Tahan OK...");
     int n = (millis() - tOkTekan) * 16 / LAMA_TAHAN_MS;
@@ -788,6 +838,24 @@ void tampilLCD() {
   } else if (portalAktif) {
     snprintf(baris0, 24, "AP:%s", AP_SETUP_SSID);
     snprintf(baris1, 24, "IP:192.168.4.1");
+  } else if (sedangIdle) {
+    struct tm ti;
+    bool adaJam = getLocalTime(&ti, 5);
+    if (cfg.idleMode == 2) {
+      if (adaJam) snprintf(baris0, 24, "%02d:%02d  P1:%d P2:%d", ti.tm_hour, ti.tm_min, p1Hidup, p2Hidup);
+      else snprintf(baris0, 24, "P1:%d P2:%d  %s", p1Hidup, p2Hidup, teksStatusUtama());
+      snprintf(baris1, 24, "Suhu:%4.1fC  %-4s", suhuAir, alarmAktif ? "ALM!" : "OK");
+    } else {
+      if (adaJam) {
+        static const char* HARI[] = {"Min","Sen","Sel","Rab","Kam","Jum","Sab"};
+        snprintf(baris0, 24, "%s %02d/%02d/%04d", HARI[ti.tm_wday % 7], ti.tm_mday, ti.tm_mon + 1, ti.tm_year + 1900);
+        snprintf(baris1, 24, "%02d:%02d:%02d  %4.1fC", ti.tm_hour, ti.tm_min, ti.tm_sec, suhuAir);
+      } else {
+        unsigned long s = millis() / 1000UL;
+        snprintf(baris0, 24, "Tunggu Jam NTP..");
+        snprintf(baris1, 24, "Up:%02lu:%02lu:%02lu %4.1fC", s/3600, (s%3600)/60, s%60, suhuAir);
+      }
+    }
   } else if (sedangCekAwal) {
     snprintf(baris0, 24, !dsTerhubung ? "DS18B20 BELUM ON" : "CEK KONEKSI...");
     snprintf(baris1, 24, "Tahan OK=BYPASS");
@@ -848,8 +916,10 @@ void tampilLCD() {
       case SET_WIFI:     snprintf(baris0, 24, "13.Koneksi WiFi"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.wifiAktif]); break;
       case SET_WIFI_AP:  snprintf(baris0, 24, "14.Setup WiFi AP"); snprintf(baris1, 24, "OK=scan WiFi"); break;
       case SET_MQTT:     snprintf(baris0, 24, "15.Server MQTT");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
-      case SET_RESET:    snprintf(baris0, 24, "16.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
-      case SET_KELUAR:   snprintf(baris0, 24, "17.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
+      case SET_IDLE_DTK: snprintf(baris0, 24, "16.Waktu Idle");   snprintf(baris1, 24, editSetting ? (cfg.idleDtk ? "< %3d dtk > OK" : "< OFF > OK") : (cfg.idleDtk ? "%3d dtk OK=atur" : "OFF     OK=atur"), cfg.idleDtk); break;
+      case SET_IDLE_MODE:snprintf(baris0, 24, "17.Mode Idle");    snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s OK=atur", MODE_IDLE[cfg.idleMode]); break;
+      case SET_RESET:    snprintf(baris0, 24, "18.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
+      case SET_KELUAR:   snprintf(baris0, 24, "19.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
     }
   }
   cetakBaris(0, baris0);

@@ -20,7 +20,8 @@ const alarms = {
 };
 const alarmSounds = ['Beep','Cepat','Sirene','Dobel'];
 const startSounds = ['Naik','Turun','Ceria','Senyap'];
-const defaultCfg = {suhu:30,dPan:7,dDin:5,mKer:500,mPen:2500,tKos:700,dKer:20,dMam:30,alm:0,str:0};
+const idleModes = ['Lampu Mati + Jam & Tanggal','Lampu Nyala + Jam & Tanggal','Lampu Mati + Ringkas'];
+const defaultCfg = {suhu:28,dPan:7,dDin:5,mKer:500,mPen:2500,tKos:700,dKer:20,dMam:30,alm:0,str:0,iDtk:60,iMod:0};
 const clock = new Intl.DateTimeFormat('id-ID',{timeStyle:'medium',timeZone:'Asia/Jakarta'});
 const numbers = new Intl.NumberFormat('id-ID');
 const missing = 'Data IoT belum ada';
@@ -198,7 +199,8 @@ export default function Monitor() {
     const payload = [
       'suhu='+f.suhu.value, 'dPan='+f.dPan.value, 'dDin='+f.dDin.value,
       'mKer='+f.mKer.value, 'mPen='+f.mPen.value, 'tKos='+f.tKos.value,
-      'dKer='+f.dKer.value, 'dMam='+f.dMam.value, 'alm='+f.alm.value, 'str='+f.str.value
+      'dKer='+f.dKer.value, 'dMam='+f.dMam.value, 'alm='+f.alm.value, 'str='+f.str.value,
+      'iDtk='+f.iDtk.value, 'iMod='+f.iMod.value
     ].join(',');
     pendingCfg.current = {sent:Date.now()};
     setCfgStatus('Mengirim pengaturan ke ESP32…');
@@ -261,6 +263,8 @@ export default function Monitor() {
         <label>Tunda alarm media mampet (5–120 dtk)<input name="dMam" type="number" step="5" min="5" max="120" required defaultValue={espCfg.dMam}/></label>
         <label>Nada alarm<select name="alm" defaultValue={espCfg.alm}>{alarmSounds.map((n,i)=><option key={n} value={i}>{n}</option>)}</select></label>
         <label>Nada startup<select name="str" defaultValue={espCfg.str}>{startSounds.map((n,i)=><option key={n} value={i}>{n}</option>)}</select></label>
+        <label>Waktu idle LCD (0=OFF, 15–300 dtk)<input name="iDtk" type="number" step="15" min="0" max="300" required defaultValue={espCfg.iDtk}/></label>
+        <label>Mode layar idle<select name="iMod" defaultValue={espCfg.iMod}>{idleModes.map((n,i)=><option key={n} value={i}>{n}</option>)}</select></label>
         <div className="actions">
           <button type="submit" disabled={!current || !mqttClient.current?.connected}>Simpan ke ESP32</button>
           <button type="button" disabled={!current || !mqttClient.current?.connected} onClick={()=>{if(window.confirm('Reset semua pengaturan ESP32 ke default?')){pendingCfg.current={sent:Date.now()};sendRawCmd('CMD:RESET','Mengirim perintah reset ke ESP32…');}}}>Reset Default ESP32</button>
