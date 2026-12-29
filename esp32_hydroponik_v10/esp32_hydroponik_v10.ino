@@ -177,8 +177,15 @@ void IRAM_ATTR isrNext() {
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
 void cetakBaris(int y, const char* teks) {
   if (!lcdTerhubung || !lcd || y < 0 || y > 1) return;
+  static String teksLama[2] = {"", ""};
+  static int pos[2] = {0, 0};
+  static unsigned long tMulai[2] = {0, 0};
+  static unsigned long tGeser[2] = {0, 0};
+
   int len = strlen(teks);
   if (len <= 16) {
+    teksLama[y] = "";
+    pos[y] = 0;
     char buf[17];
     snprintf(buf, 17, "%-16s", teks);
     lcd->setCursor(0, y);
@@ -186,10 +193,6 @@ void cetakBaris(int y, const char* teks) {
     return;
   }
 
-  static String teksLama[2] = {"", ""};
-  static int pos[2] = {0, 0};
-  static unsigned long tMulai[2] = {0, 0};
-  static unsigned long tGeser[2] = {0, 0};
   unsigned long now = millis();
 
   if (teksLama[y] != teks) {
@@ -1000,7 +1003,7 @@ void tampilLCD() {
       bool wOk = cfg.wifiAktif && (WiFi.status() == WL_CONNECTED);
       bool mOk = cfg.mqttAktif && mqtt.connected();
       if (wOk) {
-        snprintf(baris0, 48, "W:OK Q:%s %ddBm", mOk ? "OK" : "--", WiFi.RSSI());
+        snprintf(baris0, 48, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
         snprintf(baris1, 48, "SSID:%s", wifiSsid.c_str());
       } else if (cfg.wifiAktif) {
         wl_status_t ws = WiFi.status();
@@ -1036,7 +1039,7 @@ void tampilLCD() {
       case SET_WIFI_AP:  snprintf(baris0, 48, "14.Setup WiFi AP"); snprintf(baris1, 48, "OK=scan WiFi"); break;
       case SET_MQTT:     snprintf(baris0, 48, "15.Server MQTT");   snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
       case SET_IDLE_DTK: snprintf(baris0, 48, "16.Waktu Idle LCD");snprintf(baris1, 48, editSetting ? (cfg.idleDtk ? "< %3d dtk > OK" : "< OFF > OK") : (cfg.idleDtk ? "%3d dtk OK=atur" : "OFF     OK=atur"), cfg.idleDtk); break;
-      case SET_IDLE_MODE:snprintf(baris0, 48, "17.Mode Layar Idle");snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s OK=atur", MODE_IDLE[cfg.idleMode]); break;
+      case SET_IDLE_MODE:snprintf(baris0, 48, "17.Mode Layar Idle");snprintf(baris1, 48, editSetting ? "< %s >" : "%s OK", MODE_IDLE[cfg.idleMode]); break;
       case SET_MUTE_DTK: snprintf(baris0, 48, "18.Durasi Silent Buzzer"); snprintf(baris1, 48, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.muteDtk); break;
       case SET_RESET:    snprintf(baris0, 48, "19.Reset Default"); snprintf(baris1, 48, "OK=reset semua"); break;
       case SET_KELUAR:   snprintf(baris0, 48, "20.Keluar Menu");   snprintf(baris1, 48, "OK=keluar"); break;
