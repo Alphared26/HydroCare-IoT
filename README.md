@@ -5,19 +5,47 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 ## Fitur Utama
 
 ### Firmware ESP32 (`esp32_hydroponik_v10/esp32_hydroponik_v10.ino`)
-- Pembacaan sensor suhu air **DS18B20** (dengan retry otomatis 3x) dan 2 sensor level air analog (**Media** & **Tandon**) dengan filter Median 9 sampel + EMA + Deadband (`+/-25`).
+- Sensor suhu air **DS18B20** (retry otomatis 3x) dan 2 sensor level air analog (**Media** & **Tandon**) dengan filter Median 9 sampel + EMA + Deadband (`+/-25`).
 - Kendali otomatis & manual 2 relay pompa:
   - **Pompa 1 (GPIO 33):** Sirkulasi tandon utama ke media tanam (proteksi anti dry-run & media mampet).
-  - **Pompa 2 (GPIO 13):** Buang/transfer air panas tandon saat suhu melebihi batas.
-- **LCD 16x2 I2C** (3 halaman utama: Status/Suhu/Pompa, Nilai Sensor, Info WiFi/MQTT/RSSI) + menu pengaturan 16 item tersimpan di NVS.
-- Indikator **LED Merah/Hijau**, **Buzzer pasif** dengan 4 nada alarm, serta tombol fisik `PREV` (19), `NEXT` (18), `OK` (17).
-- Komunikasi **MQTT** non-blocking ke `broker.hivemq.com:1883` (`DEVICE_ID = "hydrocare_klp4"`).
+  - **Pompa 2 (GPIO 13):** Buang/transfer air panas tandon saat suhu melebihi batas (default `28.0°C`).
+- **LCD 16x2 I2C** (4 halaman utama + 20 menu pengaturan tersimpan di NVS):
+  - **Hal 0:** Status + indikator `W` (WiFi), `Q` (MQTT), `S`/`M` (Silent/Mute) + suhu & status/mode pompa (`P1:1A P2:0A`). Jika WiFi putus, berkedip info `WIFI TDK KONEK!`.
+  - **Hal 1:** Nilai sensor Media (`OK`/`KER`/`PEN`) + sensor Tandon & persen (`%`).
+  - **Hal 2:** Status WiFi, MQTT, RSSI, nama SSID aktif, atau detail error WiFi (`SSID TDK ADA!` / `SANDI WIFI SALAH`).
+  - **Hal 3:** Batas suhu & ambang tandon aktif + Uptime ESP32.
+- **Mode Idle / Hemat Layar LCD:** Setelah tidak disentuh (default `60 detik`), layar masuk mode idle menampilkan jam & tanggal WIB (sinkron NTP otomatis) dengan opsi lampu latar mati/nyala. Bisa diatur di LCD atau Web.
+- **Portal Setup WiFi AP (`HydroCare-Setup`):** Scan WiFi sekitar & simpan SSID/sandi permanen ke NVS lewat browser di `192.168.4.1`.
+
+### Fungsi Tombol Fisik (Bebas Tabrakan)
+
+| Tombol | Aksi | Fungsi |
+|---|---|---|
+| `PREV` / `NEXT` | Tekan 1x | Pindah halaman LCD / geser menu / ubah nilai setting |
+| `OK` | Tahan 3 detik | Masuk atau keluar **Menu Pengaturan** (selalu aktif walau ada alarm) |
+| `OK` | Tekan 1x (saat alarm krusial) | **Silent buzzer sementara** (snooze sesuai `Durasi Silent`, LED tetap kedip) |
+| `PREV` | Tahan 2 detik (saat alarm) | **Matikan buzzer permanen** sampai error selesai (LED tetap kedip) |
+| `NEXT` | Tahan 2 detik (saat alarm) | **Matikan buzzer & LED** sampai error selesai (LCD tetap tampilkan error) |
+| `OK` | Tekan 3x cepat (< 1,2 dtk) | Buka **Portal Setup WiFi AP** (`HydroCare-Setup` / `192.168.4.1`) |
+
+### Kode Pola LED & Buzzer
+
+| Kondisi | LED Hijau (GPIO 27) | LED Merah (GPIO 26) | Buzzer (GPIO 25) |
+|---|---|---|---|
+| **Aman (Layar Aktif)** | Nyala terus | Mati | Mati |
+| **Aman (Mode Idle)** | Kedip pelan (150 ms / 3 dtk) | Mati | Mati |
+| **Simpan Pengaturan NVS** | Kedip cepat 2x | Mati | Beep klik |
+| **Portal Setup WiFi AP** | Bergantian dengan Merah (400 ms) | Bergantian dengan Hijau (400 ms) | Mati |
+| **Non-Krusial** (Air Panas / Suhu Error / WiFi Putus) | Mati | Kedip sedang (500 ms ON/OFF) | **Mati** |
+| **Krusial: Tandon Kosong (`DRY_RUN`)** | Mati | Kedip cepat terus (150 ms) | **Bunyi** |
+| **Krusial: Media Mampet (`NO_FLOW`)** | Mati | Kedip 2x cepat + jeda | **Bunyi** |
+| **Krusial: Media Kering (`MEDIA_DRY`)** | Mati | Kedip 3x cepat + jeda | **Bunyi** |
 
 ### Web Dashboard (`app/`)
-- **Monitoring:** Menampilkan suhu air (`°C`), sensor tandon (`ADC`), sensor media (`ADC`), kekuatan sinyal WiFi (`dBm`), grafik tren real-time, status pompa, alarm aktif, dan log JSON Serial Monitor.
+- **Monitoring:** Suhu air (`°C`), sensor tandon (`ADC`), sensor media (`ADC`), sinyal WiFi (`dBm`), grafik tren real-time, status pompa, alarm aktif, dan JSON Serial Monitor.
 - **Kontrol:** Ubah mode Pompa 1 & Pompa 2 (`AUTO`, `ON`, `OFF`) serta tombol `Mute` buzzer jarak jauh.
 - **Logbook:** Papan kegiatan greenhouse dan catatan penyemprotan (tersimpan di `localStorage` browser).
-- **Pengaturan:** Baca dan ubah 10 parameter NVS ESP32 langsung dari web (`batasSuhu`, `tundaPanas`, `tundaDingin`, `mediaKering`, `mediaPenuh`, `tandonKosong`, `tundaKering`, `tundaMampet`, `nadaAlarm`, `nadaStartup`) serta `Reset Default`.
+- **Pengaturan:** Baca dan ubah 12 parameter NVS ESP32 langsung dari web (`batasSuhu`, `tundaPanas`, `tundaDingin`, `mediaKering`, `mediaPenuh`, `tandonKosong`, `tundaKering`, `tundaMampet`, `nadaAlarm`, `nadaStartup`, `waktuIdle`, `modeIdle`, `durasiSilent`) serta `Reset Default`.
 
 ## Pinout ESP32
 
@@ -31,7 +59,7 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 | Buzzer Pasif | GPIO 25 |
 | LED Merah (+220 ohm) | GPIO 26 |
 | LED Hijau (+220 ohm) | GPIO 27 |
-| Tombol PREV / NEXT / OK (active LOW) | GPIO 19 / 18 / 17 |
+| Tombol PREV / NEXT / OK (active LOW ke GND) | GPIO 19 / 18 / 17 |
 | LCD 16x2 I2C (SDA / SCL) | GPIO 21 / 22 |
 
 ## Topik & Format MQTT
@@ -40,7 +68,7 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 - **Telemetry:** `hydrocare/hydrocare_klp4/telemetry`
 - **Command:** `hydrocare/hydrocare_klp4/cmd`
   - Mode pompa: `R1:AUTO`, `R1:ON`, `R1:OFF`, `R2:AUTO`, `R2:ON`, `R2:OFF`
-  - Pengaturan NVS: `CFG:suhu=30,dPan=7,...`
+  - Pengaturan NVS: `CFG:suhu=28,dPan=7,...,mDtk=60`
   - Perintah cepat: `CMD:MUTE`, `CMD:RESET`
 
 ## Menjalankan Dashboard Secara Lokal

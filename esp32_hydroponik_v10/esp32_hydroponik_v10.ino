@@ -138,7 +138,7 @@ bool sedangCekAwal = true;
 bool diSetting = false, editSetting = false;
 int halUtama = 0;
 int menuItem = SET_P1;
-int alarmAktif = 0, alarmDiam = 0;
+int alarmAktif = 0, alarmDiam = 0, ledDiam = 0;
 
 // Variabel pembacaan sensor & aktuator
 float suhuAir = 25.0;
@@ -159,6 +159,9 @@ unsigned long tWifiCoba = 0, tMqttCoba = 0, tPubMqtt = 0;
 unsigned long tKlikOkPertama = 0;
 int jmlKlikOk = 0;
 bool okDitahan = false, okPanjangDieksekusi = false;
+unsigned long tPrevTekan = 0, tNextTekan = 0;
+bool prevDitahan = false, nextDitahan = false;
+bool prevPanjangDone = false, nextPanjangDone = false;
 
 volatile bool btnTekanIsr[2] = {false, false};
 volatile unsigned long tIsrBtn[2] = {0, 0};
@@ -417,15 +420,6 @@ void aksiOkTahan3Detik() {
     delay(800);
     return;
   }
-  if (!diSetting && !portalAktif && ((alarmAktif & ALM_KRUSIAL & ~alarmDiam) != 0)) {
-    alarmDiam |= (alarmAktif & ALM_KRUSIAL);
-    buzzerSnooze = false;
-    jmlKlikOk = 0;
-    noTone(PIN_BUZZER);
-    frekLama = 0;
-    Serial.println("[ALARM] Buzzer dimatikan permanen (tahan OK 3 dtk), LED tetap aktif");
-    return;
-  }
   if (editSetting) simpanSetting();
   diSetting = !diSetting;
   editSetting = false;
@@ -464,6 +458,36 @@ void kelolaTombol() {
     if (!okPanjangDieksekusi) aksiOkPendek();
   }
   if (okDitahan) { tAksi = millis(); return; }
+
+  // Tahan PREV 2 detik = matikan buzzer permanen; Tahan NEXT 2 detik = matikan buzzer & LED
+  if (!diSetting && !portalAktif && !sedangCekAwal && alarmAktif != 0) {
+    if (digitalRead(PIN_TOMBOL[0]) == LOW) {
+      if (!prevDitahan) { prevDitahan = true; prevPanjangDone = false; tPrevTekan = millis(); }
+      else if (!prevPanjangDone && (millis() - tPrevTekan >= 2000)) {
+        prevPanjangDone = true;
+        alarmDiam |= (alarmAktif & ALM_KRUSIAL);
+        buzzerSnooze = false;
+        noTone(PIN_BUZZER); frekLama = 0;
+        tone(PIN_BUZZER, 900, 120);
+        Serial.println("[ALARM] Buzzer dimatikan permanen (PREV 2 dtk), LED tetap aktif");
+      }
+    } else { prevDitahan = false; }
+
+    if (digitalRead(PIN_TOMBOL[1]) == LOW) {
+      if (!nextDitahan) { nextDitahan = true; nextPanjangDone = false; tNextTekan = millis(); }
+      else if (!nextPanjangDone && (millis() - tNextTekan >= 2000)) {
+        nextPanjangDone = true;
+        alarmDiam |= (alarmAktif & ALM_KRUSIAL);
+        ledDiam |= alarmAktif;
+        buzzerSnooze = false;
+        noTone(PIN_BUZZER); frekLama = 0;
+        tone(PIN_BUZZER, 700, 120);
+        Serial.println("[ALARM] Buzzer & LED dimatikan (NEXT 2 dtk)");
+      }
+    } else { nextDitahan = false; }
+  } else {
+    prevDitahan = false; nextDitahan = false;
+  }
 
   if (sedangCekAwal) return;
 
@@ -807,6 +831,7 @@ void bacaSensor() {
   } else if (statusPanas) alarmAktif |= ALM_PANAS;
 
   alarmDiam &= alarmAktif;
+  ledDiam &= alarmAktif;
 }
 
 void kendaliAktuator() {
@@ -838,24 +863,25 @@ void kendaliAktuator() {
   bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !portalAktif && !okDitahan &&
                     (ms - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
 
+  int almLed = alarmAktif & ~ledDiam;
   if (portalAktif) {
     bool alt = (ms / 400) % 2;
     digitalWrite(PIN_LED_M, alt ? HIGH : LOW);
     digitalWrite(PIN_LED_H, alt ? LOW : HIGH);
-  } else if (alarmAktif & ALM_KOSONG) {
+  } else if (almLed & ALM_KOSONG) {
     digitalWrite(PIN_LED_M, ((ms / 150) % 2) ? HIGH : LOW);
     digitalWrite(PIN_LED_H, LOW);
-  } else if (alarmAktif & ALM_MAMPET) {
+  } else if (almLed & ALM_MAMPET) {
     unsigned long p = ms % 1000;
     bool on = (p < 120) || (p >= 240 && p < 360);
     digitalWrite(PIN_LED_M, on ? HIGH : LOW);
     digitalWrite(PIN_LED_H, LOW);
-  } else if (alarmAktif & ALM_KERING) {
+  } else if (almLed & ALM_KERING) {
     unsigned long p = ms % 1200;
     bool on = (p < 120) || (p >= 240 && p < 360) || (p >= 480 && p < 600);
     digitalWrite(PIN_LED_M, on ? HIGH : LOW);
     digitalWrite(PIN_LED_H, LOW);
-  } else if ((alarmAktif & (ALM_PANAS | ALM_SUHU_ERR)) || wifiPutus) {
+  } else if ((almLed & (ALM_PANAS | ALM_SUHU_ERR)) || wifiPutus) {
     digitalWrite(PIN_LED_M, ((ms / 500) % 2) ? HIGH : LOW);
     digitalWrite(PIN_LED_H, LOW);
   } else if (sedangIdle) {
