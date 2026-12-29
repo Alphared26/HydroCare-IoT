@@ -720,8 +720,17 @@ void kelolaJaringan() {
 
 void kirimTelemetryMqtt() {
   if (!cfg.wifiAktif || !cfg.mqttAktif || !mqtt.connected()) return;
-  if (millis() - tPubMqtt < 5000) return;
+
+  static int lastP1 = -1, lastP2 = -1, lastAlm = -1, lastMed = -1, lastTan = -1;
+  static float lastTemp = -999.0f;
+  bool berubah = (p1Hidup != lastP1) || (p2Hidup != lastP2) || (alarmAktif != lastAlm) ||
+                 (nilaiMedia != lastMed) || (nilaiTandon != lastTan) || (fabs(suhuAir - lastTemp) >= 0.2f);
+
+  unsigned long elapsed = millis() - tPubMqtt;
+  if (berubah ? (elapsed < 250) : (elapsed < 1000)) return;
   tPubMqtt = millis();
+  lastP1 = p1Hidup; lastP2 = p2Hidup; lastAlm = alarmAktif;
+  lastMed = nilaiMedia; lastTan = nilaiTandon; lastTemp = suhuAir;
 
   int levelPct = constrain((int)((nilaiTandon * 100L) / 4095L), 0, 100);
 
@@ -787,6 +796,7 @@ void cekKoneksiAwal() {
 
   dsTerhubung = false;
   suhuSensor.begin();
+  suhuSensor.setResolution(10);
   suhuSensor.setWaitForConversion(true);
   for (int coba = 1; coba <= 3; coba++) {
     suhuSensor.requestTemperatures();
@@ -809,7 +819,7 @@ void cekKoneksiAwal() {
 
 void bacaSensor() {
   if (sedangCekAwal) return;
-  if (millis() - tSensor < 1000) return;
+  if (millis() - tSensor < 300) return;
   tSensor = millis();
 
   nilaiMedia  = bacaAnalogTerkunci(PIN_S_MEDIA, halusMedia, kunciMedia);
