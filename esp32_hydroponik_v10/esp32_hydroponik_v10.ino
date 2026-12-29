@@ -1,0 +1,775 @@
+// =========================================================================
+// SISTEM HIDROPONIK OTOMATIS ESP32 (V10 - FULL HARDWARE + IOT MQTT)
+// Disesuaikan dengan Frontend HydroCare-IoT (hydrocare_klp4)
+// - Tetap memakai pinout & hardware fisik (2 Relay P1/P2, 2 Sensor Air, DS18B20)
+// - Terhubung ke WiFi "Alphared" & server MQTT "broker.hivemq.com"
+// - Kirim JSON telemetry tiap 5 detik ke: hydrocare/hydrocare_klp4/telemetry
+// - Terima perintah jarak jauh di: hydrocare/hydrocare_klp4/cmd
+//   Format command: "R1:ON", "R1:OFF", "R1:AUTO", "R2:ON", "R2:OFF", "R2:AUTO"
+// - Info WiFi, MQTT & RSSI muncul di LCD (halaman ke-3 tekan NEXT/PREV)
+// - Menu setting 16 item (termasuk ON/OFF WiFi & MQTT tersimpan di NVS)
+// - Filter Anti-Goyang: Median 9 sampel + EMA + Deadband (+/-25)
+// - Retry otomatis 3x DS18B20, Animasi LED startup, Pola LED Alarm/Mute
+// =========================================================================
+
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <Preferences.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+// -------------------- KONFIGURASI WIFI & MQTT ---------------------------
+const char* WIFI_SSID = "Alphared";
+const char* WIFI_PASS = "gavin123";
+const char* MQTT_HOST = "broker.hivemq.com";
+const uint16_t MQTT_PORT = 1883;
+const char* DEVICE_ID = "hydrocare_klp4"; // Sesuai sharedDevice di HydroCare-IoT
+
+// -------------------- KONFIGURASI PIN (SESUAI SKEMA FISIK) --------------
+const int PIN_S_MEDIA   = 34; // Sensor level air di UJUNG TALANG MEDIA
+const int PIN_S_TANDON  = 35; // Sensor level air di TANDON UTAMA
+const int PIN_DS18B20   = 4;  // Sensor suhu air waterproof di TANDON UTAMA (+4.7k pull-up)
+const int PIN_RELAY1    = 33; // Pompa 1: Sirkulasi Tandon Utama -> Media Tanam
+const int PIN_RELAY2    = 13; // Pompa 2: Buang/Transfer Air Panas Tandon Utama -> Tandon Cadangan
+const int PIN_BUZZER    = 25; // Buzzer pasif
+const int PIN_LED_M     = 26; // LED Merah (+220 ohm): Indikator Bahaya / Alarm / Mute
+const int PIN_LED_H     = 27; // LED Hijau (+220 ohm): Indikator Normal / Konfirmasi Save
+const int PIN_TOMBOL[3] = {19, 18, 17}; // 0: PREV, 1: NEXT, 2: OK (2-pin ke GND)
+
+// -------------------- KONFIGURASI LOGIKA RELAY & WAKTU -----------------
+const int RELAY_ON  = LOW;   // Tukar ke HIGH jika modul relay aktif-HIGH
+const int RELAY_OFF = HIGH;
+const unsigned long LAMA_TAHAN_MS = 3000; // Lama tahan tombol OK (3 detik)
+const int DEADBAND_AIR = 25;              // Perubahan di bawah +/-25 diabaikan (angka terkunci)
+
+// -------------------- OBJEK & VARIABEL SISTEM ---------------------------
+LiquidCrystal_I2C* lcd = nullptr;
+Preferences pref;
+OneWire ow(PIN_DS18B20);
+DallasTemperature suhuSensor(&ow);
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+
+char topicTele[64], topicCmd[64];
+
+// Status bit alarm
+enum {
+  ALM_KERING   = 1,
+  ALM_MAMPET   = 2,
+  ALM_KOSONG   = 4,
+  ALM_SUHU_ERR = 8,
+  ALM_PANAS    = 16
+};
+
+// Daftar menu setting (16 Item Lengkap)
+enum {
+  SET_P1,
+  SET_P2,
+  SET_BATAS,
+  SET_D_PANAS,
+  SET_D_DINGIN,
+  SET_M_KERING,
+  SET_M_PENUH,
+  SET_T_KOSONG,
+  SET_D_KERING,
+  SET_D_MAMPET,
+  SET_ALARM,
+  SET_START,
+  SET_WIFI,
+  SET_MQTT,
+  SET_RESET,
+  SET_KELUAR,
+  JML_SET
+};
+
+const char* NAMA_MODE[]  = {"AUTO", "ON", "OFF"};
+const char* NAMA_ONOFF[] = {"OFF", "ON"};
+const char* NADA_ALARM[] = {"Beep", "Cepat", "Sirene", "Dobel"};
+const char* NADA_START[] = {"Naik", "Turun", "Ceria", "Senyap"};
+
+// -------------------- STRUKTUR PENGATURAN (TERSIMPAN DI NVS) ------------
+struct Config {
+  int   modeP1;          // 0=AUTO, 1=ON, 2=OFF
+  int   modeP2;          // 0=AUTO, 1=ON, 2=OFF
+  float batasSuhu;       // 20.0 - 45.0 C
+  int   tundaPanasDtk;   // 0 - 60 detik
+  int   tundaDinginDtk;  // 0 - 60 detik
+  int   mediaKering;     // 0 - 4050
+  int   mediaPenuh;      // 0 - 4050
+  int   tandonKosong;    // 0 - 4050
+  int   tundaKeringDtk;  // 5 - 120 detik
+  int   tundaMampetDtk;  // 5 - 120 detik
+  int   nadaAlarm;       // 0 - 3
+  int   nadaStart;       // 0 - 3
+  int   wifiAktif;       // 0=OFF, 1=ON
+  int   mqttAktif;       // 0=OFF, 1=ON
+} cfg;
+
+// Status diagnostik koneksi saat startup
+bool lcdTerhubung  = false;
+bool dsTerhubung   = false;
+bool bypassAktif   = false;
+bool sedangCekAwal = true;
+
+// Variabel navigasi (3 halaman di layar utama: 0=Utama, 1=Sensor, 2=IoT)
+bool diSetting = false, editSetting = false;
+int halUtama = 0;
+int menuItem = SET_P1;
+int alarmAktif = 0, alarmDiam = 0;
+
+// Variabel pembacaan sensor & aktuator
+float suhuAir = 25.0;
+int nilaiMedia = 0, nilaiTandon = 0;
+float halusMedia = -1.0f, halusTandon = -1.0f;
+int kunciMedia = -1, kunciTandon = -1;
+bool statusKosong = false, statusMampet = false, statusPanas = false;
+bool p1Hidup = false, p2Hidup = false;
+int frekLama = 0;
+
+// Timer non-blocking
+unsigned long tAksi = 0, tSensor = 0, tLcd = 0;
+unsigned long tPompa1Mulai = 0, tMampet = 0, tOkTekan = 0;
+unsigned long tMulaiPanas = 0, tMulaiDingin = 0;
+unsigned long tLedSave = 0;
+unsigned long tLogSerial = 0;
+unsigned long tWifiCoba = 0, tMqttCoba = 0, tPubMqtt = 0;
+bool okDitahan = false, okPanjangDieksekusi = false;
+
+// -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
+void cetakBaris(int y, const char* teks) {
+  if (!lcdTerhubung || !lcd) return;
+  char buf[17];
+  snprintf(buf, 17, "%-16s", teks);
+  lcd->setCursor(0, y);
+  lcd->print(buf);
+}
+
+void bunyiKlik() {
+  if (!frekLama) tone(PIN_BUZZER, 1500, 30);
+}
+
+void triggerLedSave() {
+  tLedSave = millis();
+  digitalWrite(PIN_LED_H, HIGH);
+  digitalWrite(PIN_LED_M, LOW);
+}
+
+void animasiDanSuaraStartup() {
+  const int nada[3][4] = {
+    {523, 659, 784, 1047}, // Naik
+    {1047, 784, 659, 523}, // Turun
+    {784, 784, 1047, 1319} // Ceria
+  };
+  for (int i = 0; i < 4; i++) {
+    bool nyalaMerah = (i % 2 == 0);
+    digitalWrite(PIN_LED_M, nyalaMerah ? HIGH : LOW);
+    digitalWrite(PIN_LED_H, nyalaMerah ? LOW : HIGH);
+    if (cfg.nadaStart != 3) tone(PIN_BUZZER, nada[cfg.nadaStart][i]);
+    delay(160);
+    noTone(PIN_BUZZER);
+    digitalWrite(PIN_LED_M, LOW);
+    digitalWrite(PIN_LED_H, LOW);
+    delay(40);
+  }
+}
+
+int hitungFrekAlarm(int jenis) {
+  unsigned long ms = millis();
+  switch (jenis) {
+    case 0:  return (ms / 300) % 2 ? 2000 : 0;
+    case 1:  return (ms / 100) % 2 ? 2500 : 0;
+    case 2:  return 800 + ((ms % 1000) / 50) * 60;
+    default: { int p = ms % 1000; return (p < 100 || (p >= 200 && p < 300)) ? 2200 : 0; }
+  }
+}
+
+void kelolaSuara() {
+  bool preview = diSetting && editSetting && menuItem == SET_ALARM;
+  bool perluBunyi = preview || (alarmAktif & ~alarmDiam);
+  int f = perluBunyi ? hitungFrekAlarm(cfg.nadaAlarm) : 0;
+  if (f != frekLama) {
+    frekLama = f;
+    if (f) tone(PIN_BUZZER, f);
+    else noTone(PIN_BUZZER);
+  }
+}
+
+// -------------------- PENYIMPANAN MEMORI (NVS) --------------------------
+void setDefaultConfig() {
+  cfg.modeP1         = 0;     // AUTO
+  cfg.modeP2         = 0;     // AUTO
+  cfg.batasSuhu      = 30.0f; // 30.0 C
+  cfg.tundaPanasDtk  = 7;     // 7 detik
+  cfg.tundaDinginDtk = 5;     // 5 detik
+  cfg.mediaKering    = 500;
+  cfg.mediaPenuh     = 2500;
+  cfg.tandonKosong   = 700;
+  cfg.tundaKeringDtk = 20;    // 20 detik
+  cfg.tundaMampetDtk = 30;    // 30 detik
+  cfg.nadaAlarm      = 0;     // Beep
+  cfg.nadaStart      = 0;     // Naik
+  cfg.wifiAktif      = 1;     // ON
+  cfg.mqttAktif      = 1;     // ON
+}
+
+void muatSetting() {
+  cfg.modeP1         = pref.getInt("mP1", 0) % 3;
+  cfg.modeP2         = pref.getInt("mP2", 0) % 3;
+  cfg.batasSuhu      = pref.getFloat("batas", 30.0f);
+  cfg.tundaPanasDtk  = pref.getInt("dPan", 7);
+  cfg.tundaDinginDtk = pref.getInt("dDin", 5);
+  cfg.mediaKering    = pref.getInt("mKer", 500);
+  cfg.mediaPenuh     = pref.getInt("mPen", 2500);
+  cfg.tandonKosong   = pref.getInt("tKos", 700);
+  cfg.tundaKeringDtk = pref.getInt("dKer", 20);
+  cfg.tundaMampetDtk = pref.getInt("dMam", 30);
+  cfg.nadaAlarm      = pref.getInt("alarm", 0) % 4;
+  cfg.nadaStart      = pref.getInt("start", 0) % 4;
+  cfg.wifiAktif      = pref.getInt("wOn", 1) % 2;
+  cfg.mqttAktif      = pref.getInt("qOn", 1) % 2;
+}
+
+void simpanSetting() {
+  pref.putInt("mP1", cfg.modeP1);
+  pref.putInt("mP2", cfg.modeP2);
+  pref.putFloat("batas", cfg.batasSuhu);
+  pref.putInt("dPan", cfg.tundaPanasDtk);
+  pref.putInt("dDin", cfg.tundaDinginDtk);
+  pref.putInt("mKer", cfg.mediaKering);
+  pref.putInt("mPen", cfg.mediaPenuh);
+  pref.putInt("tKos", cfg.tandonKosong);
+  pref.putInt("dKer", cfg.tundaKeringDtk);
+  pref.putInt("dMam", cfg.tundaMampetDtk);
+  pref.putInt("alarm", cfg.nadaAlarm);
+  pref.putInt("start", cfg.nadaStart);
+  pref.putInt("wOn", cfg.wifiAktif);
+  pref.putInt("qOn", cfg.mqttAktif);
+  triggerLedSave();
+  Serial.println("[MENU] Pengaturan disimpan ke NVS");
+}
+
+// -------------------- TOMBOL & NAVIGASI ---------------------------------
+int bacaTombol(int i) {
+  static bool stabil[3] = {HIGH, HIGH, HIGH};
+  static bool akhir[3]  = {HIGH, HIGH, HIGH};
+  static unsigned long tDebounce[3] = {0, 0, 0};
+  bool r = digitalRead(PIN_TOMBOL[i]);
+  if (r != akhir[i]) { akhir[i] = r; tDebounce[i] = millis(); }
+  if (millis() - tDebounce[i] > 30 && r != stabil[i]) {
+    stabil[i] = r;
+    return (r == LOW) ? 1 : -1;
+  }
+  return 0;
+}
+
+void ubahNilaiSetting(int arah) {
+  switch (menuItem) {
+    case SET_P1:       cfg.modeP1 = (cfg.modeP1 + 3 + arah) % 3; break;
+    case SET_P2:       cfg.modeP2 = (cfg.modeP2 + 3 + arah) % 3; break;
+    case SET_BATAS:    cfg.batasSuhu = constrain(cfg.batasSuhu + 0.5f * arah, 20.0f, 45.0f); break;
+    case SET_D_PANAS:  cfg.tundaPanasDtk = constrain(cfg.tundaPanasDtk + arah, 0, 60); break;
+    case SET_D_DINGIN: cfg.tundaDinginDtk = constrain(cfg.tundaDinginDtk + arah, 0, 60); break;
+    case SET_M_KERING: cfg.mediaKering = constrain(cfg.mediaKering + 50 * arah, 0, 4050); break;
+    case SET_M_PENUH:  cfg.mediaPenuh  = constrain(cfg.mediaPenuh  + 50 * arah, 0, 4050); break;
+    case SET_T_KOSONG: cfg.tandonKosong = constrain(cfg.tandonKosong + 50 * arah, 0, 4050); break;
+    case SET_D_KERING: cfg.tundaKeringDtk = constrain(cfg.tundaKeringDtk + 5 * arah, 5, 120); break;
+    case SET_D_MAMPET: cfg.tundaMampetDtk = constrain(cfg.tundaMampetDtk + 5 * arah, 5, 120); break;
+    case SET_ALARM:    cfg.nadaAlarm = (cfg.nadaAlarm + 4 + arah) % 4; break;
+    case SET_START:
+      cfg.nadaStart = (cfg.nadaStart + 4 + arah) % 4;
+      animasiDanSuaraStartup();
+      break;
+    case SET_WIFI:
+      cfg.wifiAktif = !cfg.wifiAktif;
+      if (!cfg.wifiAktif) { mqtt.disconnect(); WiFi.disconnect(true); }
+      break;
+    case SET_MQTT:
+      cfg.mqttAktif = !cfg.mqttAktif;
+      if (!cfg.mqttAktif) mqtt.disconnect();
+      break;
+  }
+}
+
+void aksiOkPendek() {
+  if (sedangCekAwal) return;
+  if (!diSetting) {
+    if (alarmAktif != 0) {
+      alarmDiam = alarmAktif;
+      Serial.println("[ALARM] Buzzer di-mute oleh tombol OK");
+    }
+    return;
+  }
+  if (editSetting) {
+    editSetting = false;
+    simpanSetting();
+    bunyiKlik();
+    return;
+  }
+  if (menuItem == SET_RESET) {
+    setDefaultConfig();
+    simpanSetting();
+    tone(PIN_BUZZER, 1000, 200);
+    cetakBaris(0, "RESET SELESAI");
+    cetakBaris(1, "Kembali default");
+    Serial.println("[MENU] Semua pengaturan di-reset ke default");
+    delay(800);
+    return;
+  }
+  if (menuItem == SET_KELUAR) {
+    diSetting = false;
+    return;
+  }
+  editSetting = true;
+}
+
+void aksiOkTahan3Detik() {
+  if (sedangCekAwal) {
+    bypassAktif = true;
+    sedangCekAwal = false;
+    tone(PIN_BUZZER, 1200, 250);
+    cetakBaris(0, "BYPASS AKTIF");
+    cetakBaris(1, "Masuk layar utama");
+    Serial.println("[CEK] Mode BYPASS diaktifkan");
+    delay(800);
+    return;
+  }
+  if (editSetting) simpanSetting();
+  diSetting = !diSetting;
+  editSetting = false;
+  menuItem = SET_P1;
+  tone(PIN_BUZZER, diSetting ? 1800 : 900, 200);
+  Serial.println(diSetting ? "[MENU] Masuk menu setting" : "[MENU] Keluar menu setting");
+  frekLama = 0;
+}
+
+void kelolaTombol() {
+  int prev = bacaTombol(0);
+  int next = bacaTombol(1);
+  int ok   = bacaTombol(2);
+
+  if (prev || next || ok) tAksi = millis();
+
+  if (ok == 1) { okDitahan = true; okPanjangDieksekusi = false; tOkTekan = millis(); bunyiKlik(); }
+  if (okDitahan && !okPanjangDieksekusi && (millis() - tOkTekan >= LAMA_TAHAN_MS)) {
+    okPanjangDieksekusi = true;
+    aksiOkTahan3Detik();
+  }
+  if (ok == -1) {
+    okDitahan = false;
+    if (!okPanjangDieksekusi) aksiOkPendek();
+  }
+  if (okDitahan) { tAksi = millis(); return; }
+
+  if (sedangCekAwal) return;
+
+  int arah = (next == 1) ? 1 : ((prev == 1) ? -1 : 0);
+  if (arah) {
+    bunyiKlik();
+    if (!diSetting) halUtama = (halUtama + 3 + arah) % 3;
+    else if (editSetting) ubahNilaiSetting(arah);
+    else menuItem = (menuItem + JML_SET + arah) % JML_SET;
+  }
+
+  if (millis() - tAksi > 30000 && (diSetting || halUtama != 0)) {
+    if (editSetting) muatSetting();
+    diSetting = false; editSetting = false; halUtama = 0;
+  }
+}
+
+// -------------------- KONEKSI WIFI & MQTT (NON-BLOCKING) ----------------
+const char* teksStatusUtama() {
+  if (alarmAktif & ALM_KOSONG)   return "TANDON KOSONG!";
+  if (alarmAktif & ALM_MAMPET)   return "MEDIA MAMPET!";
+  if (alarmAktif & ALM_KERING)   return "MEDIA KERING!";
+  if (alarmAktif & ALM_SUHU_ERR) return "SUHU TDK BACA";
+  if (statusPanas)               return "AIR PANAS! P2 ON";
+  if (bypassAktif)               return "NORMAL (BYPASS)";
+  return "NORMAL";
+}
+
+const char* kodeAlarmMqtt() {
+  if (alarmAktif & ALM_KOSONG)   return "DRY_RUN";
+  if (alarmAktif & ALM_MAMPET)   return "NO_FLOW";
+  if (alarmAktif & ALM_KERING)   return "MEDIA_DRY";
+  if (alarmAktif & ALM_SUHU_ERR) return "TEMP_ERR";
+  if (statusPanas)               return "TEMP_HIGH";
+  return "OK";
+}
+
+void onMqttMessage(char* topic, byte* payload, unsigned int len) {
+  char msg[160];
+  len = (len > 159) ? 159 : len;
+  memcpy(msg, payload, len);
+  msg[len] = 0;
+  Serial.print("[MQTT CMD] "); Serial.println(msg);
+
+  if (strncmp(msg, "CFG:", 4) == 0) {
+    char* p = strtok(msg + 4, ",");
+    while (p != nullptr) {
+      char k[12]; float v;
+      if (sscanf(p, "%11[^=]=%f", k, &v) == 2) {
+        if (!strcmp(k, "suhu")) cfg.batasSuhu      = constrain(v, 20.0f, 45.0f);
+        else if (!strcmp(k, "dPan")) cfg.tundaPanasDtk  = constrain((int)v, 0, 60);
+        else if (!strcmp(k, "dDin")) cfg.tundaDinginDtk = constrain((int)v, 0, 60);
+        else if (!strcmp(k, "mKer")) cfg.mediaKering    = constrain((int)v, 0, 4050);
+        else if (!strcmp(k, "mPen")) cfg.mediaPenuh     = constrain((int)v, 0, 4050);
+        else if (!strcmp(k, "tKos")) cfg.tandonKosong   = constrain((int)v, 0, 4050);
+        else if (!strcmp(k, "dKer")) cfg.tundaKeringDtk = constrain((int)v, 5, 120);
+        else if (!strcmp(k, "dMam")) cfg.tundaMampetDtk = constrain((int)v, 5, 120);
+        else if (!strcmp(k, "alm"))  cfg.nadaAlarm      = constrain((int)v, 0, 3);
+        else if (!strcmp(k, "str"))  cfg.nadaStart      = constrain((int)v, 0, 3);
+      }
+      p = strtok(nullptr, ",");
+    }
+    simpanSetting();
+    tPubMqtt = millis() - 5000;
+    return;
+  }
+
+  if (strcmp(msg, "CMD:RESET") == 0) {
+    setDefaultConfig();
+    simpanSetting();
+    tPubMqtt = millis() - 5000;
+    return;
+  }
+
+  if (strcmp(msg, "CMD:MUTE") == 0) {
+    if (alarmAktif != 0) alarmDiam = alarmAktif;
+    tPubMqtt = millis() - 5000;
+    return;
+  }
+
+  int ch; char mode[8];
+  if (sscanf(msg, "R%d:%7s", &ch, mode) == 2 && (ch == 1 || ch == 2)) {
+    int val = 0; // AUTO
+    if (!strcmp(mode, "ON")) val = 1;
+    else if (!strcmp(mode, "OFF")) val = 2;
+
+    if (ch == 1) cfg.modeP1 = val;
+    if (ch == 2) cfg.modeP2 = val;
+    simpanSetting();
+    tPubMqtt = millis() - 5000; // Langsung kirim telemetry agar dashboard segera konfirmasi
+  }
+}
+
+void kelolaJaringan() {
+  if (!cfg.wifiAktif) return;
+
+  if (WiFi.status() != WL_CONNECTED) {
+    if (millis() - tWifiCoba > 8000) {
+      tWifiCoba = millis();
+      Serial.print("[WIFI] Menyambung ke "); Serial.println(WIFI_SSID);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
+    return;
+  }
+
+  if (!cfg.mqttAktif) return;
+
+  if (!mqtt.connected() && (millis() - tMqttCoba > 6000)) {
+    tMqttCoba = millis();
+    String cid = String("hydrocare-") + DEVICE_ID + "-" + String(random(0xffff), HEX);
+    Serial.print("[MQTT] Menyambung ke "); Serial.println(MQTT_HOST);
+    if (mqtt.connect(cid.c_str())) {
+      mqtt.subscribe(topicCmd);
+      Serial.println("[MQTT] Terhubung & subscribe topic cmd OK");
+    } else {
+      Serial.print("[MQTT] Gagal, rc="); Serial.println(mqtt.state());
+    }
+  }
+  mqtt.loop();
+}
+
+void kirimTelemetryMqtt() {
+  if (!cfg.wifiAktif || !cfg.mqttAktif || !mqtt.connected()) return;
+  if (millis() - tPubMqtt < 5000) return;
+  tPubMqtt = millis();
+
+  int levelPct = constrain((int)((nilaiTandon * 100L) / 4095L), 0, 100);
+
+  char buf[384];
+  snprintf(buf, sizeof(buf),
+    "{\"device\":\"%s\",\"temp\":%.1f,\"level\":%d,\"media\":%d,\"tandon\":%d,"
+    "\"relay\":[%d,%d,0,0],\"override\":[%d,%d,0,0],\"alarm\":\"%s\",\"rssi\":%d,"
+    "\"cfg\":{\"suhu\":%.1f,\"dPan\":%d,\"dDin\":%d,\"mKer\":%d,\"mPen\":%d,\"tKos\":%d,\"dKer\":%d,\"dMam\":%d,\"alm\":%d,\"str\":%d}}",
+    DEVICE_ID, suhuAir, levelPct, nilaiMedia, nilaiTandon,
+    p1Hidup, p2Hidup, cfg.modeP1, cfg.modeP2,
+    kodeAlarmMqtt(), WiFi.RSSI(),
+    cfg.batasSuhu, cfg.tundaPanasDtk, cfg.tundaDinginDtk,
+    cfg.mediaKering, cfg.mediaPenuh, cfg.tandonKosong,
+    cfg.tundaKeringDtk, cfg.tundaMampetDtk, cfg.nadaAlarm, cfg.nadaStart
+  );
+  mqtt.publish(topicTele, buf);
+  Serial.print("[MQTT PUB] "); Serial.println(buf);
+}
+
+// -------------------- PEMBACAAN SENSOR & LOGIKA KONTROL -----------------
+int bacaAnalogTerkunci(int pin, float &nilaiHalus, int &nilaiKunci) {
+  int sampel[9];
+  for (int i = 0; i < 9; i++) {
+    sampel[i] = analogRead(pin);
+    delayMicroseconds(200);
+  }
+  for (int i = 0; i < 8; i++) {
+    for (int j = i + 1; j < 9; j++) {
+      if (sampel[j] < sampel[i]) {
+        int tmp = sampel[i]; sampel[i] = sampel[j]; sampel[j] = tmp;
+      }
+    }
+  }
+  int median = sampel[4];
+  if (nilaiHalus < 0.0f) nilaiHalus = median;
+  else nilaiHalus = (nilaiHalus * 0.85f) + (median * 0.15f);
+
+  int hasilHalus = (int)nilaiHalus;
+  if (nilaiKunci < 0 || abs(hasilHalus - nilaiKunci) >= DEADBAND_AIR) {
+    nilaiKunci = hasilHalus;
+  }
+  if (nilaiKunci < 30) return 0;
+  return nilaiKunci;
+}
+
+void cekKoneksiAwal() {
+  lcdTerhubung = false;
+  uint8_t alamatLcd = 0x27;
+  for (uint8_t a : {0x27, 0x3F}) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      alamatLcd = a; lcdTerhubung = true; break;
+    }
+  }
+  if (!lcdTerhubung) {
+    Serial.println("[CEK] LCD 16x2 I2C: TIDAK TERDETEKSI");
+  } else {
+    lcd = new LiquidCrystal_I2C(alamatLcd, 16, 2);
+    lcd->init(); lcd->backlight();
+    Serial.print("[CEK] LCD 16x2 I2C: OK di 0x"); Serial.println(alamatLcd, HEX);
+  }
+
+  dsTerhubung = false;
+  suhuSensor.begin();
+  suhuSensor.setWaitForConversion(true);
+  for (int coba = 1; coba <= 3; coba++) {
+    suhuSensor.requestTemperatures();
+    float t = suhuSensor.getTempCByIndex(0);
+    if (t > -50.0 && t < 80.0 && t != 85.0) {
+      suhuAir = t; dsTerhubung = true;
+      Serial.print("[CEK] DS18B20 OK di coba ke-"); Serial.println(coba);
+      break;
+    }
+    Serial.print("[CEK] DS18B20 coba "); Serial.print(coba); Serial.print(": "); Serial.println(t);
+    delay(250);
+    suhuSensor.begin();
+  }
+  suhuSensor.setWaitForConversion(false);
+
+  nilaiMedia  = bacaAnalogTerkunci(PIN_S_MEDIA, halusMedia, kunciMedia);
+  nilaiTandon = bacaAnalogTerkunci(PIN_S_TANDON, halusTandon, kunciTandon);
+  sedangCekAwal = !(lcdTerhubung && dsTerhubung);
+}
+
+void bacaSensor() {
+  if (sedangCekAwal) return;
+  if (millis() - tSensor < 1000) return;
+  tSensor = millis();
+
+  nilaiMedia  = bacaAnalogTerkunci(PIN_S_MEDIA, halusMedia, kunciMedia);
+  nilaiTandon = bacaAnalogTerkunci(PIN_S_TANDON, halusTandon, kunciTandon);
+
+  float t = suhuSensor.getTempCByIndex(0);
+  suhuSensor.requestTemperatures();
+  bool errSuhu = (t < -50.0 || t > 80.0);
+  if (!errSuhu) { suhuAir = t; dsTerhubung = true; }
+  else { dsTerhubung = false; }
+
+  if (nilaiTandon < cfg.tandonKosong) statusKosong = true;
+  else if (nilaiTandon > cfg.tandonKosong + 150) statusKosong = false;
+
+  if (nilaiMedia > cfg.mediaPenuh) {
+    statusMampet = true; tMampet = millis();
+  } else if (millis() - tMampet > (unsigned long)cfg.tundaMampetDtk * 1000UL) {
+    statusMampet = false;
+  }
+
+  if (errSuhu) {
+    statusPanas = false; tMulaiPanas = 0; tMulaiDingin = 0;
+  } else if (!statusPanas) {
+    tMulaiDingin = 0;
+    if (suhuAir > cfg.batasSuhu) {
+      if (tMulaiPanas == 0) tMulaiPanas = millis();
+      if (millis() - tMulaiPanas >= (unsigned long)cfg.tundaPanasDtk * 1000UL) {
+        statusPanas = true; tMulaiPanas = 0;
+      }
+    } else tMulaiPanas = 0;
+  } else {
+    tMulaiPanas = 0;
+    if (suhuAir < cfg.batasSuhu) {
+      if (tMulaiDingin == 0) tMulaiDingin = millis();
+      if (millis() - tMulaiDingin >= (unsigned long)cfg.tundaDinginDtk * 1000UL) {
+        statusPanas = false; tMulaiDingin = 0;
+      }
+    } else tMulaiDingin = 0;
+  }
+
+  alarmAktif = 0;
+  if (!bypassAktif) {
+    if (statusKosong) alarmAktif |= ALM_KOSONG;
+    if (statusMampet) alarmAktif |= ALM_MAMPET;
+    if (p1Hidup && (millis() - tPompa1Mulai > (unsigned long)cfg.tundaKeringDtk * 1000UL) && (nilaiMedia < cfg.mediaKering)) {
+      alarmAktif |= ALM_KERING;
+    }
+    if (errSuhu) alarmAktif |= ALM_SUHU_ERR;
+    if (statusPanas) alarmAktif |= ALM_PANAS;
+  } else if (statusPanas) alarmAktif |= ALM_PANAS;
+
+  alarmDiam &= alarmAktif;
+}
+
+void kendaliAktuator() {
+  if (sedangCekAwal) {
+    digitalWrite(PIN_RELAY1, RELAY_OFF);
+    digitalWrite(PIN_RELAY2, RELAY_OFF);
+    digitalWrite(PIN_LED_M, LOW);
+    digitalWrite(PIN_LED_H, LOW);
+    return;
+  }
+
+  bool mau1 = (cfg.modeP1 != 2) && (bypassAktif || (!statusKosong && !statusMampet));
+  bool mau2 = (bypassAktif || !statusKosong) && (cfg.modeP2 == 1 || (cfg.modeP2 == 0 && statusPanas));
+
+  if (mau1 && !p1Hidup) tPompa1Mulai = millis();
+  p1Hidup = mau1;
+  p2Hidup = mau2;
+
+  digitalWrite(PIN_RELAY1, p1Hidup ? RELAY_ON : RELAY_OFF);
+  digitalWrite(PIN_RELAY2, p2Hidup ? RELAY_ON : RELAY_OFF);
+
+  if (tLedSave > 0 && (millis() - tLedSave < 600)) {
+    digitalWrite(PIN_LED_H, HIGH); digitalWrite(PIN_LED_M, LOW); return;
+  } else tLedSave = 0;
+
+  bool adaAlarm = (alarmAktif != 0);
+  bool adaBunyi = ((alarmAktif & ~alarmDiam) != 0);
+
+  if (!adaAlarm) {
+    digitalWrite(PIN_LED_M, LOW); digitalWrite(PIN_LED_H, HIGH);
+  } else if (adaBunyi) {
+    digitalWrite(PIN_LED_M, ((millis() / 150) % 2) ? HIGH : LOW);
+    digitalWrite(PIN_LED_H, LOW);
+  } else {
+    digitalWrite(PIN_LED_M, ((millis() / 1000) % 2) ? HIGH : LOW);
+    digitalWrite(PIN_LED_H, LOW);
+  }
+}
+
+void tampilLCD() {
+  if (millis() - tLcd < 150) return;
+  tLcd = millis();
+
+  char baris0[24] = "", baris1[24] = "";
+
+  if (okDitahan && !okPanjangDieksekusi && (millis() - tOkTekan > 400)) {
+    snprintf(baris0, 24, sedangCekAwal ? "Bypass sensor..." : "Tahan OK...");
+    int n = (millis() - tOkTekan) * 16 / LAMA_TAHAN_MS;
+    for (int i = 0; i < 16; i++) baris1[i] = (i < n) ? '#' : '.';
+    baris1[16] = 0;
+  } else if (sedangCekAwal) {
+    snprintf(baris0, 24, !dsTerhubung ? "DS18B20 BELUM ON" : "CEK KONEKSI...");
+    snprintf(baris1, 24, "Tahan OK=BYPASS");
+  } else if (!diSetting) {
+    if (halUtama == 0) {
+      snprintf(baris0, 24, "%s", teksStatusUtama());
+      snprintf(baris1, 24, "%.1fC P1:%d P2:%d", suhuAir, p1Hidup, p2Hidup);
+    } else if (halUtama == 1) {
+      snprintf(baris0, 24, "Media : %4d", nilaiMedia);
+      snprintf(baris1, 24, "Tandon: %4d", nilaiTandon);
+    } else {
+      bool wOk = cfg.wifiAktif && (WiFi.status() == WL_CONNECTED);
+      bool mOk = cfg.mqttAktif && mqtt.connected();
+      snprintf(baris0, 24, "WiFi:%s MQTT:%s", wOk ? "OK " : "OFF", mOk ? "OK " : "OFF");
+      if (wOk) snprintf(baris1, 24, "RSSI:%d dBm", WiFi.RSSI());
+      else snprintf(baris1, 24, "SSID:%s", WIFI_SSID);
+    }
+  } else {
+    switch (menuItem) {
+      case SET_P1:       snprintf(baris0, 24, "1.Mode Pompa 1");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP1]); break;
+      case SET_P2:       snprintf(baris0, 24, "2.Mode Pompa 2");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP2]); break;
+      case SET_BATAS:    snprintf(baris0, 24, "3.Batas Suhu");    snprintf(baris1, 24, editSetting ? "< %.1f C > OK" : "%.1f C  OK=atur", cfg.batasSuhu); break;
+      case SET_D_PANAS:  snprintf(baris0, 24, "4.Tunda Panas");   snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaPanasDtk); break;
+      case SET_D_DINGIN: snprintf(baris0, 24, "5.Tunda Dingin");  snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaDinginDtk); break;
+      case SET_M_KERING: snprintf(baris0, 24, "6.Media Kering");  snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.mediaKering); break;
+      case SET_M_PENUH:  snprintf(baris0, 24, "7.Media Penuh");   snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.mediaPenuh); break;
+      case SET_T_KOSONG: snprintf(baris0, 24, "8.Tandon Kosong"); snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.tandonKosong); break;
+      case SET_D_KERING: snprintf(baris0, 24, "9.Tunda Kering");  snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaKeringDtk); break;
+      case SET_D_MAMPET: snprintf(baris0, 24, "10.Tunda Mampet"); snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaMampetDtk); break;
+      case SET_ALARM:    snprintf(baris0, 24, "11.Nada Alarm");   snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_ALARM[cfg.nadaAlarm]); break;
+      case SET_START:    snprintf(baris0, 24, "12.Nada Startup"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_START[cfg.nadaStart]); break;
+      case SET_WIFI:     snprintf(baris0, 24, "13.Koneksi WiFi"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.wifiAktif]); break;
+      case SET_MQTT:     snprintf(baris0, 24, "14.Server MQTT");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
+      case SET_RESET:    snprintf(baris0, 24, "15.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
+      case SET_KELUAR:   snprintf(baris0, 24, "16.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
+    }
+  }
+  cetakBaris(0, baris0);
+  cetakBaris(1, baris1);
+}
+
+void cetakLogSerial() {
+  if (millis() - tLogSerial < 1000) return;
+  tLogSerial = millis();
+
+  unsigned long dtk = millis() / 1000;
+  char buf[180];
+  snprintf(
+    buf, sizeof(buf),
+    "[%04lus] %-16s | T:%4.1fC | M:%4d | Tn:%4d | P1:%d P2:%d | W:%d Q:%d | Alm:%d%s",
+    dtk,
+    sedangCekAwal ? "CEK_AWAL" : teksStatusUtama(),
+    suhuAir, nilaiMedia, nilaiTandon, p1Hidup, p2Hidup,
+    (WiFi.status() == WL_CONNECTED) ? 1 : 0,
+    mqtt.connected() ? 1 : 0,
+    alarmAktif,
+    bypassAktif ? " [BYPASS]" : ""
+  );
+  Serial.println(buf);
+}
+
+// -------------------- SETUP & LOOP --------------------------------------
+void setup() {
+  Serial.begin(9600);
+  for (int p : {PIN_RELAY1, PIN_RELAY2}) { digitalWrite(p, RELAY_OFF); pinMode(p, OUTPUT); }
+  for (int p : {PIN_BUZZER, PIN_LED_M, PIN_LED_H}) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+  for (int p : PIN_TOMBOL) pinMode(p, INPUT_PULLUP);
+
+  Wire.begin(21, 22);
+  pref.begin("hidro");
+  muatSetting();
+
+  snprintf(topicTele, sizeof(topicTele), "hydrocare/%s/telemetry", DEVICE_ID);
+  snprintf(topicCmd, sizeof(topicCmd), "hydrocare/%s/cmd", DEVICE_ID);
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(onMqttMessage);
+  mqtt.setBufferSize(512);
+
+  cekKoneksiAwal();
+  if (lcdTerhubung) {
+    cetakBaris(0, "HYDROCARE IOT");
+    cetakBaris(1, sedangCekAwal ? "Cek sensor gagal" : "Siap + IoT MQTT");
+  }
+  animasiDanSuaraStartup();
+  delay(800);
+}
+
+void loop() {
+  kelolaTombol();
+  kelolaJaringan();
+  bacaSensor();
+  kendaliAktuator();
+  kelolaSuara();
+  tampilLCD();
+  kirimTelemetryMqtt();
+  cetakLogSerial();
+}
