@@ -563,10 +563,13 @@ void kelolaJaringan() {
   if (!cfg.wifiAktif) return;
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (tWifiCoba == 0 || millis() - tWifiCoba > 25000) {
+    if (tWifiCoba == 0 || millis() - tWifiCoba > 15000) {
       tWifiCoba = millis();
-      Serial.print("[WIFI] Menyambung ke "); Serial.println(wifiSsid);
+      Serial.print("[WIFI] Menyambung ke "); Serial.print(wifiSsid);
+      Serial.print(" (status="); Serial.print((int)WiFi.status()); Serial.println(")");
+      WiFi.persistent(false);
       WiFi.mode(WIFI_STA);
+      WiFi.setSleep(false);
       WiFi.setAutoReconnect(true);
       WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     }
@@ -813,7 +816,10 @@ void tampilLCD() {
         snprintf(baris0, 24, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
         snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
       } else if (cfg.wifiAktif) {
-        snprintf(baris0, 24, "WIFI TDK KONEK!");
+        wl_status_t ws = WiFi.status();
+        if (ws == WL_NO_SSID_AVAIL) snprintf(baris0, 24, "SSID TDK ADA!");
+        else if (ws == WL_CONNECT_FAILED) snprintf(baris0, 24, "SANDI WIFI SALAH");
+        else snprintf(baris0, 24, "WIFI TDK KONEK!");
         snprintf(baris1, 24, "OK 3x = SetupAP");
       } else {
         snprintf(baris0, 24, "W:OFF MQTT:%s", mOk ? "OK" : "OFF");
@@ -890,6 +896,15 @@ void setup() {
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   mqtt.setBufferSize(512);
+
+  if (cfg.wifiAktif) {
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    tWifiCoba = millis();
+  }
 
   cekKoneksiAwal();
   if (lcdTerhubung) {
