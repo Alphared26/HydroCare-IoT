@@ -9,11 +9,20 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 - Kendali otomatis & manual 2 relay pompa:
   - **Pompa 1 (GPIO 33):** Sirkulasi tandon utama ke media tanam (proteksi anti dry-run & media mampet).
   - **Pompa 2 (GPIO 13):** Buang/transfer air panas tandon saat suhu melebihi batas (default `28.0°C`).
-- **LCD 16x2 I2C** (4 halaman utama + 20 menu pengaturan tersimpan di NVS):
-  - **Hal 0:** Status + indikator `W` (WiFi), `Q` (MQTT), `S`/`M` (Silent/Mute) + suhu & status/mode pompa (`P1:1A P2:0A`). Jika WiFi putus, berkedip info `WIFI TDK KONEK!`.
-  - **Hal 1:** Nilai sensor Media (`OK`/`KER`/`PEN`) + sensor Tandon & persen (`%`).
-  - **Hal 2:** Status WiFi, MQTT, RSSI, nama SSID aktif, atau detail error WiFi (`SSID TDK ADA!` / `SANDI WIFI SALAH`).
-  - **Hal 3:** Batas suhu & ambang tandon aktif + Uptime ESP32.
+- **LCD 16x2 I2C** (5 halaman utama + ikon custom + bar level + 26 menu pengaturan tersimpan di NVS):
+  - **Hal 0 (Utama):** Status + indikator `W` (WiFi), `Q` (MQTT), `S`/`M` (Silent/Mute) + suhu & status/mode pompa (`1A P2:0A`: angka pertama `1/0` = kondisi pompa Nyala/Mati, huruf kedua `A/1/0` = mode `AUTO`/`ON`/`OFF`). Saat alarm aktif, bergantian tampilkan tindakan (misal `Segera isi air!`).
+  - **Hal 1 (Tandon Bar):** Persentase tandon (`%`) lengkap dengan grafik bar level (`████████`).
+  - **Hal 2 (Media Bar):** Nilai ADC media (`OK`/`KER`/`PEN`) lengkap dengan grafik bar level.
+  - **Hal 3 (IoT):** Status WiFi, MQTT, RSSI, nama SSID aktif, atau detail error WiFi (`SSID TDK ADA!` / `SANDI WIFI SALAH`).
+  - **Hal 4 (Statistik):** Total durasi Pompa 1 & Pompa 2 menyala (menit), jumlah alarm (`Alm`), dan suhu air tertinggi (`Max`).
+- **Fitur Tambahan & Keamanan ESP32:**
+  - **Buffered Editing & Batal:** Perubahan di menu setting (termasuk mode pompa) baru diterapkan setelah menekan `OK`; tahan `PREV` 1,5 detik untuk batal keluar tanpa menyimpan.
+  - **Auto-Repeat Cepat:** Menahan tombol `PREV`/`NEXT` saat edit nilai mempercepat perubahan angka secara bertahap.
+  - **Kalibrasi Sekali Tekan (`22.Kalib. Cepat`):** Celupkan sensor, tekan `OK` untuk langsung menyimpan nilai ADC sebagai ambang `Tandon Kosong`, `Media Kering`, atau `Media Penuh`.
+  - **Menu Tes Alat (`23.Tes Alat`):** Uji Relay 1, Relay 2, Buzzer, LED Merah, LED Hijau, dan tombol satu per satu saat perakitan.
+  - **Mode Demo (`24.Mode Demo`):** Simulasi kondisi `TandonKosong`, `MediaMampet`, `MediaKering`, atau `AirPanas` tanpa air sungguhan.
+  - **Pompa Interval & Batas Durasi:** `11.P1 Nyala` / `12.P1 Jeda` untuk mode siklus Pompa 1, dan `13.P2 Max Nyala` (otomatis cooldown 2 menit) agar tandon tidak terkuras habis.
+  - **Hardware Watchdog (`10 detik`):** ESP32 otomatis restart jika sistem hang.
 - **Mode Idle / Hemat Layar LCD:** Setelah tidak disentuh (default `60 detik`), layar masuk mode idle menampilkan jam & tanggal WIB (sinkron NTP otomatis) dengan opsi lampu latar mati/nyala. Bisa diatur di LCD atau Web.
 - **Running Text Otomatis:** Baris LCD yang lebih dari 16 karakter otomatis berjalan (marquee) tanpa mengganggu baris lain yang `<= 16` karakter.
 - **Portal Setup WiFi AP (`HydroCare-Setup`):** Scan WiFi sekitar & simpan SSID/sandi permanen ke NVS lewat browser di `192.168.4.1`.
@@ -29,6 +38,8 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 | Tombol | Aksi | Fungsi |
 |---|---|---|
 | `PREV` / `NEXT` | Tekan 1x | Pindah halaman LCD / geser menu / ubah nilai setting |
+| `PREV` / `NEXT` | Tahan (saat edit nilai) | Auto-repeat cepat untuk mempercepat pengaturan angka |
+| `PREV` | Tahan 1,5 detik (di menu/tes/kalib) | **Batal / keluar** tanpa menyimpan perubahan |
 | `OK` | Tahan 3 detik | Masuk atau keluar **Menu Pengaturan** (selalu aktif walau ada alarm) |
 | `OK` | Tekan 1x (saat alarm krusial) | **Silent buzzer sementara** (snooze sesuai `Durasi Silent`, LED tetap kedip) |
 | `PREV` | Tahan 2 detik (saat alarm) | **Matikan buzzer permanen** sampai error selesai (LED tetap kedip) |
