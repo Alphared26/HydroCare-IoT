@@ -542,12 +542,30 @@ void kelolaTombol() {
 
 // -------------------- KONEKSI WIFI & MQTT (NON-BLOCKING) ----------------
 const char* teksStatusUtama() {
-  if (alarmAktif & ALM_KOSONG)   return "TANDON KOSONG!";
-  if (alarmAktif & ALM_MAMPET)   return "MEDIA MAMPET!";
-  if (alarmAktif & ALM_KERING)   return "MEDIA KERING!";
-  if (alarmAktif & ALM_SUHU_ERR) return "SUHU TDK BACA";
-  if (statusPanas)               return "AIR PANAS! P2 ON";
-  if (bypassAktif)               return "NORMAL (BYPASS)";
+  static char multiBuf[64];
+  int cnt = 0;
+  if (alarmAktif & ALM_KOSONG)   cnt++;
+  if (alarmAktif & ALM_MAMPET)   cnt++;
+  if (alarmAktif & ALM_KERING)   cnt++;
+  if (alarmAktif & ALM_SUHU_ERR) cnt++;
+  if (statusPanas)               cnt++;
+
+  if (cnt > 1) {
+    snprintf(multiBuf, sizeof(multiBuf), "BAHAYA(%d):", cnt);
+    if (alarmAktif & ALM_KOSONG)   strncat(multiBuf, " TandonKosong", sizeof(multiBuf) - strlen(multiBuf) - 1);
+    if (alarmAktif & ALM_MAMPET)   strncat(multiBuf, " MediaMampet", sizeof(multiBuf) - strlen(multiBuf) - 1);
+    if (alarmAktif & ALM_KERING)   strncat(multiBuf, " MediaKering", sizeof(multiBuf) - strlen(multiBuf) - 1);
+    if (alarmAktif & ALM_SUHU_ERR) strncat(multiBuf, " SuhuErr", sizeof(multiBuf) - strlen(multiBuf) - 1);
+    if (statusPanas)               strncat(multiBuf, " AirPanas", sizeof(multiBuf) - strlen(multiBuf) - 1);
+    return multiBuf;
+  }
+
+  if (alarmAktif & ALM_KOSONG)   return "TANDON KOS";
+  if (alarmAktif & ALM_MAMPET)   return "MAMPET!";
+  if (alarmAktif & ALM_KERING)   return "KERING!";
+  if (alarmAktif & ALM_SUHU_ERR) return "SUHU ERR";
+  if (statusPanas)               return "AIR PANAS!";
+  if (bypassAktif)               return "BYPASS OK";
   return "NORMAL";
 }
 
@@ -874,6 +892,13 @@ void bacaSensor() {
     if (statusPanas) alarmAktif |= ALM_PANAS;
   } else if (statusPanas) alarmAktif |= ALM_PANAS;
 
+  static int lastKrusial = 0;
+  int curKrusial = alarmAktif & ALM_KRUSIAL;
+  if ((curKrusial & ~lastKrusial) != 0) {
+    buzzerSnooze = false; // Alarm krusial baru muncul: batalkan snooze lama
+  }
+  lastKrusial = curKrusial;
+
   alarmDiam &= alarmAktif;
   ledDiam &= alarmAktif;
 }
@@ -908,10 +933,14 @@ void kendaliAktuator() {
                     (ms - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
 
   int almLed = alarmAktif & ~ledDiam;
+  int jmlKrusialLed = ((almLed & ALM_KOSONG) ? 1 : 0) + ((almLed & ALM_MAMPET) ? 1 : 0) + ((almLed & ALM_KERING) ? 1 : 0);
   if (portalAktif) {
     bool alt = (ms / 400) % 2;
     digitalWrite(PIN_LED_M, alt ? HIGH : LOW);
     digitalWrite(PIN_LED_H, alt ? LOW : HIGH);
+  } else if (jmlKrusialLed >= 2) {
+    digitalWrite(PIN_LED_M, ((ms / 80) % 2) ? HIGH : LOW);
+    digitalWrite(PIN_LED_H, LOW);
   } else if (almLed & ALM_KOSONG) {
     digitalWrite(PIN_LED_M, ((ms / 150) % 2) ? HIGH : LOW);
     digitalWrite(PIN_LED_H, LOW);
@@ -991,8 +1020,10 @@ void tampilLCD() {
         char wCh = (cfg.wifiAktif && WiFi.status() == WL_CONNECTED) ? 'W' : '-';
         char qCh = (cfg.mqttAktif && mqtt.connected()) ? 'Q' : '-';
         char mCh = ((alarmAktif & ALM_KRUSIAL) && ((alarmAktif & ALM_KRUSIAL & ~alarmDiam) == 0)) ? 'M' : (buzzerSnooze ? 'S' : ' ');
-        snprintf(baris0, 24, "%-11s %c%c%c", teksStatusUtama(), wCh, qCh, mCh);
-        snprintf(baris1, 24, "%.1fC P1:%d%c P2:%d%c", suhuAir, p1Hidup, HURUF_MODE[cfg.modeP1], p2Hidup, HURUF_MODE[cfg.modeP2]);
+        const char* st = teksStatusUtama();
+        if (strlen(st) > 11) snprintf(baris0, 48, "%s [%c%c%c]", st, wCh, qCh, mCh);
+        else snprintf(baris0, 48, "%-11s %c%c%c", st, wCh, qCh, mCh);
+        snprintf(baris1, 48, "%.1fC P1:%d%c P2:%d%c", suhuAir, p1Hidup, HURUF_MODE[cfg.modeP1], p2Hidup, HURUF_MODE[cfg.modeP2]);
       }
     } else if (halUtama == 1) {
       const char* stMed = (nilaiMedia > cfg.mediaPenuh) ? "PEN" : (nilaiMedia < cfg.mediaKering ? "KER" : "OK ");
