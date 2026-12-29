@@ -142,6 +142,8 @@ unsigned long tMulaiPanas = 0, tMulaiDingin = 0;
 unsigned long tLedSave = 0;
 unsigned long tLogSerial = 0;
 unsigned long tWifiCoba = 0, tMqttCoba = 0, tPubMqtt = 0;
+unsigned long tKlikOkPertama = 0;
+int jmlKlikOk = 0;
 bool okDitahan = false, okPanjangDieksekusi = false;
 
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
@@ -311,6 +313,16 @@ void aksiOkPendek() {
     return;
   }
   if (!diSetting) {
+    unsigned long now = millis();
+    if (now - tKlikOkPertama > 1200) jmlKlikOk = 0;
+    if (jmlKlikOk == 0) tKlikOkPertama = now;
+    jmlKlikOk++;
+    if (jmlKlikOk >= 3) {
+      jmlKlikOk = 0;
+      tone(PIN_BUZZER, 1600, 150);
+      mulaiPortalWifi();
+      return;
+    }
     if (alarmAktif != 0) {
       alarmDiam = alarmAktif;
       Serial.println("[ALARM] Buzzer di-mute oleh tombol OK");
@@ -765,11 +777,17 @@ void tampilLCD() {
     snprintf(baris1, 24, "Tahan OK=BYPASS");
   } else if (!diSetting) {
     if (halUtama == 0) {
-      char wCh = (cfg.wifiAktif && WiFi.status() == WL_CONNECTED) ? 'W' : '-';
-      char qCh = (cfg.mqttAktif && mqtt.connected()) ? 'Q' : '-';
-      char mCh = (alarmAktif && (alarmAktif == alarmDiam)) ? 'M' : ' ';
-      snprintf(baris0, 24, "%-11s %c%c%c", teksStatusUtama(), wCh, qCh, mCh);
-      snprintf(baris1, 24, "%.1fC P1:%d%c P2:%d%c", suhuAir, p1Hidup, HURUF_MODE[cfg.modeP1], p2Hidup, HURUF_MODE[cfg.modeP2]);
+      bool wifiPutus = cfg.wifiAktif && (WiFi.status() != WL_CONNECTED);
+      if (wifiPutus && ((millis() / 3000) % 2 == 1)) {
+        snprintf(baris0, 24, "WIFI TDK KONEK!");
+        snprintf(baris1, 24, "OK 3x = SetupAP");
+      } else {
+        char wCh = (cfg.wifiAktif && WiFi.status() == WL_CONNECTED) ? 'W' : '-';
+        char qCh = (cfg.mqttAktif && mqtt.connected()) ? 'Q' : '-';
+        char mCh = (alarmAktif && (alarmAktif == alarmDiam)) ? 'M' : ' ';
+        snprintf(baris0, 24, "%-11s %c%c%c", teksStatusUtama(), wCh, qCh, mCh);
+        snprintf(baris1, 24, "%.1fC P1:%d%c P2:%d%c", suhuAir, p1Hidup, HURUF_MODE[cfg.modeP1], p2Hidup, HURUF_MODE[cfg.modeP2]);
+      }
     } else if (halUtama == 1) {
       const char* stMed = (nilaiMedia > cfg.mediaPenuh) ? "PEN" : (nilaiMedia < cfg.mediaKering ? "KER" : "OK ");
       int pct = constrain((int)((nilaiTandon * 100L) / 4095L), 0, 100);
@@ -778,9 +796,16 @@ void tampilLCD() {
     } else if (halUtama == 2) {
       bool wOk = cfg.wifiAktif && (WiFi.status() == WL_CONNECTED);
       bool mOk = cfg.mqttAktif && mqtt.connected();
-      if (wOk) snprintf(baris0, 24, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
-      else snprintf(baris0, 24, "W:OFF MQTT:%s", mOk ? "OK" : "OFF");
-      snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+      if (wOk) {
+        snprintf(baris0, 24, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
+        snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+      } else if (cfg.wifiAktif) {
+        snprintf(baris0, 24, "WIFI TDK KONEK!");
+        snprintf(baris1, 24, "OK 3x = SetupAP");
+      } else {
+        snprintf(baris0, 24, "W:OFF MQTT:%s", mOk ? "OK" : "OFF");
+        snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+      }
     } else {
       unsigned long s = millis() / 1000UL;
       unsigned long j = s / 3600UL, m = (s % 3600UL) / 60UL, d = s % 60UL;
