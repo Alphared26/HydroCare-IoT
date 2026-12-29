@@ -21,7 +21,7 @@ const alarms = {
 const alarmSounds = ['Beep','Cepat','Sirene','Dobel'];
 const startSounds = ['Naik','Turun','Ceria','Senyap'];
 const idleModes = ['Lampu Mati + Jam & Tanggal','Lampu Nyala + Jam & Tanggal','Lampu Mati + Ringkas'];
-const defaultCfg = {suhu:28,dPan:7,dDin:5,mKer:500,mPen:2500,tKos:700,dKer:20,dMam:30,alm:0,str:0,iDtk:60,iMod:0,mDtk:60};
+const defaultCfg = {suhu:28,dPan:7,dDin:5,mKer:500,mPen:2500,tKos:700,dKer:20,dMam:30,p1On:0,p1Off:5,p2Max:5,alm:0,str:0,iDtk:60,iMod:0,mDtk:60};
 const clock = new Intl.DateTimeFormat('id-ID',{timeStyle:'medium',timeZone:'Asia/Jakarta'});
 const numbers = new Intl.NumberFormat('id-ID');
 const missing = 'Data IoT belum ada';
@@ -199,7 +199,9 @@ export default function Monitor() {
     const payload = [
       'suhu='+f.suhu.value, 'dPan='+f.dPan.value, 'dDin='+f.dDin.value,
       'mKer='+f.mKer.value, 'mPen='+f.mPen.value, 'tKos='+f.tKos.value,
-      'dKer='+f.dKer.value, 'dMam='+f.dMam.value, 'alm='+f.alm.value, 'str='+f.str.value,
+      'dKer='+f.dKer.value, 'dMam='+f.dMam.value,
+      'p1On='+f.p1On.value, 'p1Off='+f.p1Off.value, 'p2Max='+f.p2Max.value,
+      'alm='+f.alm.value, 'str='+f.str.value,
       'iDtk='+f.iDtk.value, 'iMod='+f.iMod.value, 'mDtk='+f.mDtk.value
     ].join(',');
     pendingCfg.current = {sent:Date.now()};
@@ -261,6 +263,9 @@ export default function Monitor() {
         <label>Ambang sensor tandon kosong (0–4050)<input name="tKos" type="number" step="50" min="0" max="4050" required defaultValue={espCfg.tKos}/></label>
         <label>Tunda alarm media kering (5–120 dtk)<input name="dKer" type="number" step="5" min="5" max="120" required defaultValue={espCfg.dKer}/></label>
         <label>Tunda alarm media mampet (5–120 dtk)<input name="dMam" type="number" step="5" min="5" max="120" required defaultValue={espCfg.dMam}/></label>
+        <label>Pompa 1 interval nyala (0=terus, 1–60 mnt)<input name="p1On" type="number" min="0" max="60" required defaultValue={espCfg.p1On}/></label>
+        <label>Pompa 1 jeda mati (1–60 mnt)<input name="p1Off" type="number" min="1" max="60" required defaultValue={espCfg.p1Off}/></label>
+        <label>Pompa 2 batas max nyala (0=bebas, 1–30 mnt)<input name="p2Max" type="number" min="0" max="30" required defaultValue={espCfg.p2Max}/></label>
         <label>Nada alarm<select name="alm" defaultValue={espCfg.alm}>{alarmSounds.map((n,i)=><option key={n} value={i}>{n}</option>)}</select></label>
         <label>Nada startup<select name="str" defaultValue={espCfg.str}>{startSounds.map((n,i)=><option key={n} value={i}>{n}</option>)}</select></label>
         <label>Waktu idle LCD (0=OFF, 15–300 dtk)<input name="iDtk" type="number" step="15" min="0" max="300" required defaultValue={espCfg.iDtk}/></label>
