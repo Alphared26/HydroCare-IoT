@@ -176,9 +176,40 @@ void IRAM_ATTR isrNext() {
 
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
 void cetakBaris(int y, const char* teks) {
-  if (!lcdTerhubung || !lcd) return;
+  if (!lcdTerhubung || !lcd || y < 0 || y > 1) return;
+  int len = strlen(teks);
+  if (len <= 16) {
+    char buf[17];
+    snprintf(buf, 17, "%-16s", teks);
+    lcd->setCursor(0, y);
+    lcd->print(buf);
+    return;
+  }
+
+  static String teksLama[2] = {"", ""};
+  static int pos[2] = {0, 0};
+  static unsigned long tMulai[2] = {0, 0};
+  static unsigned long tGeser[2] = {0, 0};
+  unsigned long now = millis();
+
+  if (teksLama[y] != teks) {
+    teksLama[y] = teks;
+    pos[y] = 0;
+    tMulai[y] = now;
+    tGeser[y] = now;
+  } else if (now - tMulai[y] > 900 && now - tGeser[y] >= 320) {
+    tGeser[y] = now;
+    pos[y]++;
+    if (pos[y] >= len + 3) pos[y] = 0;
+  }
+
+  String padded = String(teks) + "   " + String(teks).substring(0, 16);
   char buf[17];
-  snprintf(buf, 17, "%-16s", teks);
+  for (int i = 0; i < 16; i++) {
+    int idx = pos[y] + i;
+    buf[i] = (idx < (int)padded.length()) ? padded[idx] : ' ';
+  }
+  buf[16] = 0;
   lcd->setCursor(0, y);
   lcd->print(buf);
 }
@@ -897,7 +928,7 @@ void tampilLCD() {
   if (millis() - tLcd < 150) return;
   tLcd = millis();
 
-  char baris0[24] = "", baris1[24] = "";
+  char baris0[48] = "", baris1[48] = "";
 
   bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !portalAktif && !sedangCekAwal && !okDitahan &&
                     (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
@@ -959,17 +990,17 @@ void tampilLCD() {
       bool wOk = cfg.wifiAktif && (WiFi.status() == WL_CONNECTED);
       bool mOk = cfg.mqttAktif && mqtt.connected();
       if (wOk) {
-        snprintf(baris0, 24, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
-        snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+        snprintf(baris0, 48, "W:OK Q:%s %ddBm", mOk ? "OK" : "--", WiFi.RSSI());
+        snprintf(baris1, 48, "SSID:%s", wifiSsid.c_str());
       } else if (cfg.wifiAktif) {
         wl_status_t ws = WiFi.status();
-        if (ws == WL_NO_SSID_AVAIL) snprintf(baris0, 24, "SSID TDK ADA!");
-        else if (ws == WL_CONNECT_FAILED) snprintf(baris0, 24, "SANDI WIFI SALAH");
-        else snprintf(baris0, 24, "WIFI TDK KONEK!");
-        snprintf(baris1, 24, "OK 3x = SetupAP");
+        if (ws == WL_NO_SSID_AVAIL) snprintf(baris0, 48, "SSID TDK DITEMUKAN!");
+        else if (ws == WL_CONNECT_FAILED) snprintf(baris0, 48, "SANDI WIFI SALAH!");
+        else snprintf(baris0, 48, "WIFI TDK KONEK!");
+        snprintf(baris1, 48, "Tekan OK 3x = Setup WiFi AP");
       } else {
-        snprintf(baris0, 24, "W:OFF MQTT:%s", mOk ? "OK" : "OFF");
-        snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+        snprintf(baris0, 48, "WiFi:OFF MQTT:%s", mOk ? "OK" : "OFF");
+        snprintf(baris1, 48, "SSID:%s", wifiSsid.c_str());
       }
     } else {
       unsigned long s = millis() / 1000UL;
@@ -979,26 +1010,26 @@ void tampilLCD() {
     }
   } else {
     switch (menuItem) {
-      case SET_P1:       snprintf(baris0, 24, "1.Mode Pompa 1");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP1]); break;
-      case SET_P2:       snprintf(baris0, 24, "2.Mode Pompa 2");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP2]); break;
-      case SET_BATAS:    snprintf(baris0, 24, "3.Batas Suhu");    snprintf(baris1, 24, editSetting ? "< %.1f C > OK" : "%.1f C  OK=atur", cfg.batasSuhu); break;
-      case SET_D_PANAS:  snprintf(baris0, 24, "4.Tunda Panas");   snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaPanasDtk); break;
-      case SET_D_DINGIN: snprintf(baris0, 24, "5.Tunda Dingin");  snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaDinginDtk); break;
-      case SET_M_KERING: snprintf(baris0, 24, "6.Media Kering");  snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaKering, nilaiMedia); break;
-      case SET_M_PENUH:  snprintf(baris0, 24, "7.Media Penuh");   snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaPenuh, nilaiMedia); break;
-      case SET_T_KOSONG: snprintf(baris0, 24, "8.Tandon Kosong"); snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.tandonKosong, nilaiTandon); break;
-      case SET_D_KERING: snprintf(baris0, 24, "9.Tunda Kering");  snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaKeringDtk); break;
-      case SET_D_MAMPET: snprintf(baris0, 24, "10.Tunda Mampet"); snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaMampetDtk); break;
-      case SET_ALARM:    snprintf(baris0, 24, "11.Nada Alarm");   snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_ALARM[cfg.nadaAlarm]); break;
-      case SET_START:    snprintf(baris0, 24, "12.Nada Startup"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_START[cfg.nadaStart]); break;
-      case SET_WIFI:     snprintf(baris0, 24, "13.Koneksi WiFi"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.wifiAktif]); break;
-      case SET_WIFI_AP:  snprintf(baris0, 24, "14.Setup WiFi AP"); snprintf(baris1, 24, "OK=scan WiFi"); break;
-      case SET_MQTT:     snprintf(baris0, 24, "15.Server MQTT");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
-      case SET_IDLE_DTK: snprintf(baris0, 24, "16.Waktu Idle");   snprintf(baris1, 24, editSetting ? (cfg.idleDtk ? "< %3d dtk > OK" : "< OFF > OK") : (cfg.idleDtk ? "%3d dtk OK=atur" : "OFF     OK=atur"), cfg.idleDtk); break;
-      case SET_IDLE_MODE:snprintf(baris0, 24, "17.Mode Idle");    snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s OK=atur", MODE_IDLE[cfg.idleMode]); break;
-      case SET_MUTE_DTK: snprintf(baris0, 24, "18.DurasiSilent"); snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.muteDtk); break;
-      case SET_RESET:    snprintf(baris0, 24, "19.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
-      case SET_KELUAR:   snprintf(baris0, 24, "20.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
+      case SET_P1:       snprintf(baris0, 48, "1.Mode Pompa 1");   snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP1]); break;
+      case SET_P2:       snprintf(baris0, 48, "2.Mode Pompa 2");   snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=ubah", NAMA_MODE[cfg.modeP2]); break;
+      case SET_BATAS:    snprintf(baris0, 48, "3.Batas Suhu Air"); snprintf(baris1, 48, editSetting ? "< %.1f C > OK" : "%.1f C  OK=atur", cfg.batasSuhu); break;
+      case SET_D_PANAS:  snprintf(baris0, 48, "4.Tunda Air Panas");snprintf(baris1, 48, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaPanasDtk); break;
+      case SET_D_DINGIN: snprintf(baris0, 48, "5.Tunda Air Dingin");snprintf(baris1, 48, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaDinginDtk); break;
+      case SET_M_KERING: snprintf(baris0, 48, "6.Ambang Media Kering"); snprintf(baris1, 48, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaKering, nilaiMedia); break;
+      case SET_M_PENUH:  snprintf(baris0, 48, "7.Ambang Media Penuh");  snprintf(baris1, 48, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaPenuh, nilaiMedia); break;
+      case SET_T_KOSONG: snprintf(baris0, 48, "8.Ambang Tandon Kosong");snprintf(baris1, 48, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.tandonKosong, nilaiTandon); break;
+      case SET_D_KERING: snprintf(baris0, 48, "9.Tunda Alarm Kering"); snprintf(baris1, 48, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaKeringDtk); break;
+      case SET_D_MAMPET: snprintf(baris0, 48, "10.Tunda Alarm Mampet");snprintf(baris1, 48, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaMampetDtk); break;
+      case SET_ALARM:    snprintf(baris0, 48, "11.Nada Alarm");    snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_ALARM[cfg.nadaAlarm]); break;
+      case SET_START:    snprintf(baris0, 48, "12.Nada Startup");  snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_START[cfg.nadaStart]); break;
+      case SET_WIFI:     snprintf(baris0, 48, "13.Koneksi WiFi");  snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.wifiAktif]); break;
+      case SET_WIFI_AP:  snprintf(baris0, 48, "14.Setup WiFi AP"); snprintf(baris1, 48, "OK=scan WiFi"); break;
+      case SET_MQTT:     snprintf(baris0, 48, "15.Server MQTT");   snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
+      case SET_IDLE_DTK: snprintf(baris0, 48, "16.Waktu Idle LCD");snprintf(baris1, 48, editSetting ? (cfg.idleDtk ? "< %3d dtk > OK" : "< OFF > OK") : (cfg.idleDtk ? "%3d dtk OK=atur" : "OFF     OK=atur"), cfg.idleDtk); break;
+      case SET_IDLE_MODE:snprintf(baris0, 48, "17.Mode Layar Idle");snprintf(baris1, 48, editSetting ? "< %s > OK" : "%s OK=atur", MODE_IDLE[cfg.idleMode]); break;
+      case SET_MUTE_DTK: snprintf(baris0, 48, "18.Durasi Silent Buzzer"); snprintf(baris1, 48, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.muteDtk); break;
+      case SET_RESET:    snprintf(baris0, 48, "19.Reset Default"); snprintf(baris1, 48, "OK=reset semua"); break;
+      case SET_KELUAR:   snprintf(baris0, 48, "20.Keluar Menu");   snprintf(baris1, 48, "OK=keluar"); break;
     }
   }
   cetakBaris(0, baris0);
