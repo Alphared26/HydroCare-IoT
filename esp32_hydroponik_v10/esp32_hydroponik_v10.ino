@@ -18,14 +18,16 @@
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <WiFi.h>
+#include <WebServer.h>
 #include <PubSubClient.h>
 
 // -------------------- KONFIGURASI WIFI & MQTT ---------------------------
-const char* WIFI_SSID = "Alphared";
-const char* WIFI_PASS = "gavin123";
-const char* MQTT_HOST = "broker.hivemq.com";
-const uint16_t MQTT_PORT = 1883;
-const char* DEVICE_ID = "hydrocare_klp4"; // Sesuai sharedDevice di HydroCare-IoT
+const char* DEFAULT_WIFI_SSID = "Alphared";
+const char* DEFAULT_WIFI_PASS = "gavin123";
+const char* AP_SETUP_SSID     = "HydroCare-Setup";
+const char* MQTT_HOST         = "broker.hivemq.com";
+const uint16_t MQTT_PORT      = 1883;
+const char* DEVICE_ID         = "hydrocare_klp4"; // Sesuai sharedDevice di HydroCare-IoT
 
 // -------------------- KONFIGURASI PIN (SESUAI SKEMA FISIK) --------------
 const int PIN_S_MEDIA   = 34; // Sensor level air di UJUNG TALANG MEDIA
@@ -51,7 +53,10 @@ OneWire ow(PIN_DS18B20);
 DallasTemperature suhuSensor(&ow);
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
+WebServer webPortal(80);
 
+String wifiSsid, wifiPass;
+bool portalAktif = false;
 char topicTele[64], topicCmd[64];
 
 // Status bit alarm
@@ -78,6 +83,7 @@ enum {
   SET_ALARM,
   SET_START,
   SET_WIFI,
+  SET_WIFI_AP,
   SET_MQTT,
   SET_RESET,
   SET_KELUAR,
@@ -85,6 +91,7 @@ enum {
 };
 
 const char* NAMA_MODE[]  = {"AUTO", "ON", "OFF"};
+const char  HURUF_MODE[] = {'A', '1', '0'};
 const char* NAMA_ONOFF[] = {"OFF", "ON"};
 const char* NADA_ALARM[] = {"Beep", "Cepat", "Sirene", "Dobel"};
 const char* NADA_START[] = {"Naik", "Turun", "Ceria", "Senyap"};
@@ -229,6 +236,8 @@ void muatSetting() {
   cfg.nadaStart      = pref.getInt("start", 0) % 4;
   cfg.wifiAktif      = pref.getInt("wOn", 1) % 2;
   cfg.mqttAktif      = pref.getInt("qOn", 1) % 2;
+  wifiSsid           = pref.getString("wSsid", DEFAULT_WIFI_SSID);
+  wifiPass           = pref.getString("wPass", DEFAULT_WIFI_PASS);
 }
 
 void simpanSetting() {
@@ -292,8 +301,15 @@ void ubahNilaiSetting(int arah) {
   }
 }
 
+void mulaiPortalWifi();
+void tutupPortalWifi();
+
 void aksiOkPendek() {
   if (sedangCekAwal) return;
+  if (portalAktif) {
+    tutupPortalWifi();
+    return;
+  }
   if (!diSetting) {
     if (alarmAktif != 0) {
       alarmDiam = alarmAktif;
@@ -305,6 +321,10 @@ void aksiOkPendek() {
     editSetting = false;
     simpanSetting();
     bunyiKlik();
+    return;
+  }
+  if (menuItem == SET_WIFI_AP) {
+    mulaiPortalWifi();
     return;
   }
   if (menuItem == SET_RESET) {
@@ -367,7 +387,8 @@ void kelolaTombol() {
   int arah = (next == 1) ? 1 : ((prev == 1) ? -1 : 0);
   if (arah) {
     bunyiKlik();
-    if (!diSetting) halUtama = (halUtama + 3 + arah) % 3;
+    if (portalAktif) { tutupPortalWifi(); return; }
+    if (!diSetting) halUtama = (halUtama + 4 + arah) % 4;
     else if (editSetting) ubahNilaiSetting(arah);
     else menuItem = (menuItem + JML_SET + arah) % JML_SET;
   }
@@ -454,15 +475,75 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
   }
 }
 
+void mulaiPortalWifi() {
+  portalAktif = true;
+  diSetting = false;
+  editSetting = false;
+  mqtt.disconnect();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SETUP_SSID);
+
+  webPortal.on("/", HTTP_GET, []() {
+    int n = WiFi.scanNetworks();
+    String html = "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Setup WiFi HydroCare</title>";
+    html += "<style>body{font-family:system-ui,sans-serif;max-width:420px;margin:20px auto;padding:0 16px}button,input{width:100%;padding:10px;margin:6px 0;box-sizing:border-box}ul{padding:0;list-style:none}li{margin:4px 0}</style></head><body>";
+    html += "<h2>Setup WiFi ESP32</h2><p>Pilih WiFi atau ketik manual:</p><ul>";
+    for (int i = 0; i < n; i++) {
+      String s = WiFi.SSID(i);
+      html += "<li><button type='button' onclick=\"document.getElementById('s').value='" + s + "'\">" + s + " (" + String(WiFi.RSSI(i)) + " dBm)</button></li>";
+    }
+    html += "</ul><form method='POST' action='/save'><input id='s' name='ssid' placeholder='Nama WiFi (SSID)' value='" + wifiSsid + "' required>";
+    html += "<input name='pass' type='password' placeholder='Sandi WiFi (kosongkan jika open)' value='" + wifiPass + "'>";
+    html += "<button type='submit'>Simpan &amp; Sambungkan</button></form></body></html>";
+    webPortal.send(200, "text/html", html);
+  });
+
+  webPortal.on("/save", HTTP_POST, []() {
+    String s = webPortal.arg("ssid");
+    String p = webPortal.arg("pass");
+    if (s.length() > 0) {
+      wifiSsid = s;
+      wifiPass = p;
+      pref.putString("wSsid", wifiSsid);
+      pref.putString("wPass", wifiPass);
+      cfg.wifiAktif = 1;
+      pref.putInt("wOn", 1);
+      webPortal.send(200, "text/html", "<h3>WiFi tersimpan!</h3><p>Menyambungkan ke " + wifiSsid + "...</p>");
+      delay(800);
+      tutupPortalWifi();
+    } else {
+      webPortal.send(400, "text/plain", "SSID wajib diisi");
+    }
+  });
+
+  webPortal.begin();
+  Serial.print("[AP] Portal WiFi aktif di "); Serial.println(WiFi.softAPIP());
+}
+
+void tutupPortalWifi() {
+  if (!portalAktif) return;
+  webPortal.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  portalAktif = false;
+  tWifiCoba = 0;
+  Serial.println("[AP] Portal WiFi ditutup");
+}
+
 void kelolaJaringan() {
+  if (portalAktif) {
+    webPortal.handleClient();
+    return;
+  }
   if (!cfg.wifiAktif) return;
 
   if (WiFi.status() != WL_CONNECTED) {
     if (millis() - tWifiCoba > 8000) {
       tWifiCoba = millis();
-      Serial.print("[WIFI] Menyambung ke "); Serial.println(WIFI_SSID);
+      Serial.print("[WIFI] Menyambung ke "); Serial.println(wifiSsid);
       WiFi.mode(WIFI_STA);
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     }
     return;
   }
@@ -676,22 +757,35 @@ void tampilLCD() {
     int n = (millis() - tOkTekan) * 16 / LAMA_TAHAN_MS;
     for (int i = 0; i < 16; i++) baris1[i] = (i < n) ? '#' : '.';
     baris1[16] = 0;
+  } else if (portalAktif) {
+    snprintf(baris0, 24, "AP:%s", AP_SETUP_SSID);
+    snprintf(baris1, 24, "IP:192.168.4.1");
   } else if (sedangCekAwal) {
     snprintf(baris0, 24, !dsTerhubung ? "DS18B20 BELUM ON" : "CEK KONEKSI...");
     snprintf(baris1, 24, "Tahan OK=BYPASS");
   } else if (!diSetting) {
     if (halUtama == 0) {
-      snprintf(baris0, 24, "%s", teksStatusUtama());
-      snprintf(baris1, 24, "%.1fC P1:%d P2:%d", suhuAir, p1Hidup, p2Hidup);
+      char wCh = (cfg.wifiAktif && WiFi.status() == WL_CONNECTED) ? 'W' : '-';
+      char qCh = (cfg.mqttAktif && mqtt.connected()) ? 'Q' : '-';
+      char mCh = (alarmAktif && (alarmAktif == alarmDiam)) ? 'M' : ' ';
+      snprintf(baris0, 24, "%-11s %c%c%c", teksStatusUtama(), wCh, qCh, mCh);
+      snprintf(baris1, 24, "%.1fC P1:%d%c P2:%d%c", suhuAir, p1Hidup, HURUF_MODE[cfg.modeP1], p2Hidup, HURUF_MODE[cfg.modeP2]);
     } else if (halUtama == 1) {
-      snprintf(baris0, 24, "Media : %4d", nilaiMedia);
-      snprintf(baris1, 24, "Tandon: %4d", nilaiTandon);
-    } else {
+      const char* stMed = (nilaiMedia > cfg.mediaPenuh) ? "PEN" : (nilaiMedia < cfg.mediaKering ? "KER" : "OK ");
+      int pct = constrain((int)((nilaiTandon * 100L) / 4095L), 0, 100);
+      snprintf(baris0, 24, "Med:%4d (%s)", nilaiMedia, stMed);
+      snprintf(baris1, 24, "Tan:%4d (%3d%%)", nilaiTandon, pct);
+    } else if (halUtama == 2) {
       bool wOk = cfg.wifiAktif && (WiFi.status() == WL_CONNECTED);
       bool mOk = cfg.mqttAktif && mqtt.connected();
-      snprintf(baris0, 24, "WiFi:%s MQTT:%s", wOk ? "OK " : "OFF", mOk ? "OK " : "OFF");
-      if (wOk) snprintf(baris1, 24, "RSSI:%d dBm", WiFi.RSSI());
-      else snprintf(baris1, 24, "SSID:%s", WIFI_SSID);
+      if (wOk) snprintf(baris0, 24, "W:OK Q:%s %ddB", mOk ? "OK" : "--", WiFi.RSSI());
+      else snprintf(baris0, 24, "W:OFF MQTT:%s", mOk ? "OK" : "OFF");
+      snprintf(baris1, 24, "ID:%-13s", wifiSsid.c_str());
+    } else {
+      unsigned long s = millis() / 1000UL;
+      unsigned long j = s / 3600UL, m = (s % 3600UL) / 60UL, d = s % 60UL;
+      snprintf(baris0, 24, "T:%.1fC Tn:%4d", cfg.batasSuhu, cfg.tandonKosong);
+      snprintf(baris1, 24, "Up:%02luj%02lum%02lud", j, m, d);
     }
   } else {
     switch (menuItem) {
@@ -700,17 +794,18 @@ void tampilLCD() {
       case SET_BATAS:    snprintf(baris0, 24, "3.Batas Suhu");    snprintf(baris1, 24, editSetting ? "< %.1f C > OK" : "%.1f C  OK=atur", cfg.batasSuhu); break;
       case SET_D_PANAS:  snprintf(baris0, 24, "4.Tunda Panas");   snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaPanasDtk); break;
       case SET_D_DINGIN: snprintf(baris0, 24, "5.Tunda Dingin");  snprintf(baris1, 24, editSetting ? "< %2d dtk > OK" : "%2d dtk  OK=atur", cfg.tundaDinginDtk); break;
-      case SET_M_KERING: snprintf(baris0, 24, "6.Media Kering");  snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.mediaKering); break;
-      case SET_M_PENUH:  snprintf(baris0, 24, "7.Media Penuh");   snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.mediaPenuh); break;
-      case SET_T_KOSONG: snprintf(baris0, 24, "8.Tandon Kosong"); snprintf(baris1, 24, editSetting ? "< %4d > OK" : "%4d  OK=atur", cfg.tandonKosong); break;
+      case SET_M_KERING: snprintf(baris0, 24, "6.Media Kering");  snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaKering, nilaiMedia); break;
+      case SET_M_PENUH:  snprintf(baris0, 24, "7.Media Penuh");   snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.mediaPenuh, nilaiMedia); break;
+      case SET_T_KOSONG: snprintf(baris0, 24, "8.Tandon Kosong"); snprintf(baris1, 24, editSetting ? "<%4d> S:%4d" : "%4d  OK=atur", cfg.tandonKosong, nilaiTandon); break;
       case SET_D_KERING: snprintf(baris0, 24, "9.Tunda Kering");  snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaKeringDtk); break;
       case SET_D_MAMPET: snprintf(baris0, 24, "10.Tunda Mampet"); snprintf(baris1, 24, editSetting ? "< %3d dtk > OK" : "%3d dtk OK=atur", cfg.tundaMampetDtk); break;
       case SET_ALARM:    snprintf(baris0, 24, "11.Nada Alarm");   snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_ALARM[cfg.nadaAlarm]); break;
       case SET_START:    snprintf(baris0, 24, "12.Nada Startup"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NADA_START[cfg.nadaStart]); break;
       case SET_WIFI:     snprintf(baris0, 24, "13.Koneksi WiFi"); snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.wifiAktif]); break;
-      case SET_MQTT:     snprintf(baris0, 24, "14.Server MQTT");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
-      case SET_RESET:    snprintf(baris0, 24, "15.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
-      case SET_KELUAR:   snprintf(baris0, 24, "16.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
+      case SET_WIFI_AP:  snprintf(baris0, 24, "14.Setup WiFi AP"); snprintf(baris1, 24, "OK=scan WiFi"); break;
+      case SET_MQTT:     snprintf(baris0, 24, "15.Server MQTT");  snprintf(baris1, 24, editSetting ? "< %s > OK" : "%s  OK=atur", NAMA_ONOFF[cfg.mqttAktif]); break;
+      case SET_RESET:    snprintf(baris0, 24, "16.Reset Default"); snprintf(baris1, 24, "OK=reset semua"); break;
+      case SET_KELUAR:   snprintf(baris0, 24, "17.Keluar Menu");  snprintf(baris1, 24, "OK=keluar"); break;
     }
   }
   cetakBaris(0, baris0);
