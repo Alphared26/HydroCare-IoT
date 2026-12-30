@@ -20,7 +20,8 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
   - **Auto-Repeat Cepat:** Menahan tombol `PREV`/`NEXT` saat edit nilai mempercepat perubahan angka secara bertahap.
   - **Kalibrasi Sekali Tekan (`22.Kalib. Cepat`):** Celupkan sensor, tekan `OK` untuk langsung menyimpan nilai ADC sebagai ambang `Tandon Kosong`, `Media Kering`, atau `Media Penuh`.
   - **Menu Tes Alat (`23.Tes Alat`):** Uji Relay 1, Relay 2, Buzzer, LED Merah, LED Hijau, dan tombol satu per satu saat perakitan.
-  - **Mode Demo (`24.Mode Demo`):** Simulasi kondisi `TandonKosong`, `MediaMampet`, `MediaKering`, atau `AirPanas` tanpa air sungguhan.
+  - **Mode Debug Test (`24.Debug Test`):** Uji otomatis + interaktif 12 komponen individual (`LCD`, `DS18B20`, `Sensor Media`, `Sensor Tandon`, `WiFi`, `MQTT`, `Relay 1`, `Relay 2`, `LED Merah`, `LED Hijau`, `Buzzer`, `5 Tombol`) dan tampilkan ringkasan `PASS`/`FAIL` di LCD & Serial Monitor.
+  - **Mode Demo (`25.Mode Demo`):** Simulasi kondisi `TandonKosong`, `MediaMampet`, `MediaKering`, atau `AirPanas` tanpa air sungguhan.
   - **Pompa Interval & Batas Durasi:** `11.P1 Nyala` / `12.P1 Jeda` untuk mode siklus Pompa 1, dan `13.P2 Max Nyala` (otomatis cooldown 2 menit) agar tandon tidak terkuras habis.
   - **Hardware Watchdog (`10 detik`):** ESP32 otomatis restart jika sistem hang.
 - **Mode Idle / Hemat Layar LCD:** Setelah tidak disentuh (default `60 detik`), layar masuk mode idle menampilkan jam & tanggal WIB (sinkron NTP otomatis) dengan opsi lampu latar mati/nyala. Bisa diatur di LCD atau Web.

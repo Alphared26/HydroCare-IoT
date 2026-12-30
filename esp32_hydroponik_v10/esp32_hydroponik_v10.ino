@@ -78,7 +78,7 @@ enum {
   SET_P1_NYALA, SET_P1_JEDA, SET_P2_MAX,
   SET_ALARM, SET_START, SET_WIFI, SET_WIFI_AP, SET_MQTT,
   SET_IDLE_DTK, SET_IDLE_MODE, SET_MUTE_DTK,
-  SET_KALIB, SET_TES, SET_DEMO, SET_RESET, SET_KELUAR,
+  SET_KALIB, SET_TES, SET_DEBUG, SET_DEMO, SET_RESET, SET_KELUAR,
   JML_SET
 };
 
@@ -110,10 +110,18 @@ bool diSetting = false, editSetting = false;
 int halUtama = 0, menuItem = SET_P1;
 int alarmAktif = 0, alarmDiam = 0, ledDiam = 0;
 
-// Sub-mode: Kalibrasi (0=Kosong,1=Kering,2=Penuh,3=Keluar), Tes Alat, Demo
-bool diKalib = false, diTes = false;
-int kalibStep = 0, tesStep = 0, demoMode = 0;
+// Sub-mode: Kalibrasi (0=Kosong,1=Kering,2=Penuh,3=Keluar), Tes Alat, Debug PASS/FAIL, Demo
+bool diKalib = false, diTes = false, diDebug = false;
+int kalibStep = 0, tesStep = 0, debugStep = 0, demoMode = 0;
 bool tesR1 = false, tesR2 = false, tesLedM = false, tesLedH = false;
+// 0:LCD, 1:DS18, 2:Med, 3:Tan, 4:WiFi, 5:MQTT, 6:R1, 7:R2, 8:LedM, 9:LedH, 10:Buz, 11:5Btn
+int8_t dbgRes[12] = {0}; // 0=Belum, 1=PASS, -1=FAIL
+uint8_t dbgBtnMask = 0;
+const char* NAMA_DBG[12] = {
+  "1.LCD I2C", "2.DS18B20", "3.Sens Media", "4.Sens Tandon",
+  "5.WiFi", "6.Server MQTT", "7.Relay 1", "8.Relay 2",
+  "9.LED Merah", "10.LED Hijau", "11.Buzzer", "12.5 Tombol"
+};
 
 // Statistik
 unsigned long statP1Sec = 0, statP2Sec = 0, tStatSec = 0;
@@ -213,8 +221,9 @@ void kelolaSuara() {
     buzzerSnooze = false;
   }
   bool preview = diSetting && editSetting && menuItem == SET_ALARM;
+  bool dbgBuz  = diDebug && debugStep == 10 && ((millis() / 400) % 2 == 0);
   bool krusialBunyi = ((alarmAktif & ALM_KRUSIAL & ~alarmDiam) != 0) && !buzzerSnooze;
-  int f = (preview || krusialBunyi) ? hitungFrekAlarm(preview ? cfgEdit.nadaAlarm : cfg.nadaAlarm) : 0;
+  int f = dbgBuz ? 2000 : ((preview || krusialBunyi) ? hitungFrekAlarm(preview ? cfgEdit.nadaAlarm : cfg.nadaAlarm) : 0);
   if (f != frekLama) {
     frekLama = f;
     if (f) tone(PIN_BUZZER, f); else noTone(PIN_BUZZER);
@@ -312,12 +321,55 @@ void ubahNilaiSetting(int arah, int mult = 1) {
   }
 }
 
+void mulaiModeDebug() {
+  diSetting = false; editSetting = false; diKalib = false; diTes = false;
+  diDebug = true; debugStep = 0; dbgBtnMask = 0;
+  for (int i = 0; i < 12; i++) dbgRes[i] = 0;
+
+  // Auto-test 0..5
+  dbgRes[0] = lcdTerhubung ? 1 : -1;
+  suhuSensor.requestTemperatures();
+  float t = suhuSensor.getTempCByIndex(0);
+  dbgRes[1] = (t > -50.0 && t < 80.0 && t != 85.0) ? 1 : -1;
+  int m = analogRead(PIN_S_MEDIA);
+  int tn = analogRead(PIN_S_TANDON);
+  dbgRes[2] = (m >= 0 && m <= 4095) ? 1 : -1;
+  dbgRes[3] = (tn >= 0 && tn <= 4095) ? 1 : -1;
+  dbgRes[4] = (WiFi.status() == WL_CONNECTED) ? 1 : -1;
+  dbgRes[5] = mqtt.connected() ? 1 : -1;
+  debugStep = 6; // Mulai interaktif dari Relay 1
+  Serial.println("[DEBUG] Mode Debug Individu dimulai (0-5 auto, 6-11 interaktif)");
+}
+
+void cetakLaporanDebugSerial() {
+  int passCnt = 0, failCnt = 0;
+  Serial.println("=== LAPORAN DEBUG KOMPONEN ===");
+  for (int i = 0; i < 12; i++) {
+    if (dbgRes[i] == 1) passCnt++;
+    else if (dbgRes[i] == -1) failCnt++;
+    Serial.print(NAMA_DBG[i]); Serial.print(": ");
+    Serial.println(dbgRes[i] == 1 ? "PASS" : (dbgRes[i] == -1 ? "FAIL" : "SKIP"));
+  }
+  Serial.print("TOTAL: "); Serial.print(passCnt); Serial.print(" PASS, ");
+  Serial.print(failCnt); Serial.println(" FAIL");
+}
+
 void mulaiPortalWifi();
 void tutupPortalWifi();
 
 void aksiOkPendek() {
   if (sedangCekAwal) return;
   if (portalAktif) { tutupPortalWifi(); return; }
+  if (diDebug) {
+    if (debugStep >= 6 && debugStep <= 10) {
+      dbgRes[debugStep] = 1; // PASS
+      debugStep++;
+      if (debugStep == 11) dbgBtnMask = 0;
+    } else if (debugStep >= 12) {
+      diDebug = false;
+    }
+    return;
+  }
   if (diKalib) {
     if (kalibStep == 0) cfg.tandonKosong = constrain(nilaiTandon, 0, 4050);
     else if (kalibStep == 1) cfg.mediaKering = constrain(nilaiMedia, 0, 4050);
@@ -360,6 +412,7 @@ void aksiOkPendek() {
   if (menuItem == SET_WIFI_AP) { mulaiPortalWifi(); return; }
   if (menuItem == SET_KALIB)   { diKalib = true; kalibStep = 0; return; }
   if (menuItem == SET_TES)     { diTes = true; tesStep = 0; tesR1 = tesR2 = tesLedM = tesLedH = false; return; }
+  if (menuItem == SET_DEBUG)   { mulaiModeDebug(); return; }
   if (menuItem == SET_RESET)   { setDefaultConfig(); simpanSetting(); tone(PIN_BUZZER, 1000, 200); return; }
   if (menuItem == SET_KELUAR)  { diSetting = false; return; }
   cfgEdit = cfg;
@@ -373,7 +426,7 @@ void aksiOkTahan3Detik() {
     cetakBaris(0, "BYPASS AKTIF"); cetakBaris(1, "Masuk layar");
     delay(800); return;
   }
-  diKalib = false; diTes = false;
+  diKalib = false; diTes = false; diDebug = false;
   editSetting = false;
   diSetting = !diSetting;
   menuItem = SET_P1;
@@ -389,11 +442,41 @@ void kelolaTombol() {
   int bwh  = bacaTombol(4); // BAWAH
 
   if (prev == 1 || next == 1 || ok == 1 || atas == 1 || bwh == 1) {
-    bool baruBangun = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal &&
+    bool baruBangun = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !diDebug && !portalAktif && !sedangCekAwal &&
                        (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
     tAksi = millis();
     if (!lcdBacklightOn && !lcdManualOff && lcdTerhubung && lcd) { lcd->backlight(); lcdBacklightOn = true; }
     if (baruBangun) { bunyiKlik(); return; }
+  }
+
+  if (diDebug) {
+    if (debugStep == 11) {
+      if (prev == 1) { dbgBtnMask |= 1; bunyiKlik(); }
+      if (next == 1) { dbgBtnMask |= 2; bunyiKlik(); }
+      if (ok == 1)   { dbgBtnMask |= 4; bunyiKlik(); }
+      if (atas == 1) { dbgBtnMask |= 8; bunyiKlik(); }
+      if (bwh == 1)  { dbgBtnMask |= 16; bunyiKlik(); }
+      if (dbgBtnMask == 0x1F) {
+        dbgRes[11] = 1; debugStep = 12; cetakLaporanDebugSerial(); tone(PIN_BUZZER, 1800, 150);
+      }
+      if (prev == 1) { prevDitahan = true; prevPanjangDone = false; tPrevTekan = millis(); }
+      if (prev == -1) prevDitahan = false;
+      if (prevDitahan && !prevPanjangDone && (millis() - tPrevTekan >= 1500)) {
+        prevPanjangDone = true; dbgRes[11] = -1; debugStep = 12; cetakLaporanDebugSerial();
+      }
+      return;
+    }
+    if (debugStep >= 6 && debugStep <= 10) {
+      if (ok == 1) { dbgRes[debugStep] = 1; debugStep++; bunyiKlik(); if (debugStep == 11) dbgBtnMask = 0; }
+      if (prev == 1) { dbgRes[debugStep] = -1; debugStep++; bunyiKlik(); if (debugStep == 11) dbgBtnMask = 0; }
+      return;
+    }
+    if (debugStep >= 12) {
+      if (atas == 1 || prev == 1) { debugStep = (debugStep == 12) ? 24 : debugStep - 1; bunyiKlik(); }
+      if (bwh == 1 || next == 1)  { debugStep = (debugStep == 24) ? 12 : debugStep + 1; bunyiKlik(); }
+      if (ok == 1) { diDebug = false; bunyiKlik(); }
+      return;
+    }
   }
 
   if (ok == 1) { okDitahan = true; okPanjangDieksekusi = false; tOkTekan = millis(); bunyiKlik(); }
@@ -796,6 +879,13 @@ void bacaSensor() {
 }
 
 void kendaliAktuator() {
+  if (diDebug) {
+    digitalWrite(PIN_RELAY1, (debugStep == 6) ? RELAY_ON : RELAY_OFF);
+    digitalWrite(PIN_RELAY2, (debugStep == 7) ? RELAY_ON : RELAY_OFF);
+    digitalWrite(PIN_LED_M,  (debugStep == 8) ? HIGH : LOW);
+    digitalWrite(PIN_LED_H,  (debugStep == 9) ? HIGH : LOW);
+    return;
+  }
   if (diTes) {
     digitalWrite(PIN_RELAY1, tesR1 ? RELAY_ON : RELAY_OFF);
     digitalWrite(PIN_RELAY2, tesR2 ? RELAY_ON : RELAY_OFF);
@@ -873,7 +963,7 @@ void tampilLCD() {
   tLcd = millis();
 
   char baris0[48] = "", baris1[48] = "";
-  bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal && !okDitahan &&
+  bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !diDebug && !portalAktif && !sedangCekAwal && !okDitahan &&
                     (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
   bool mauBacklight = !lcdManualOff && !(sedangIdle && (cfg.idleMode == 0 || cfg.idleMode == 2));
   if (lcdTerhubung && lcd && mauBacklight != lcdBacklightOn) {
@@ -889,6 +979,25 @@ void tampilLCD() {
   } else if (portalAktif) {
     snprintf(baris0, 48, "AP:%s", AP_SETUP_SSID);
     snprintf(baris1, 48, "IP:192.168.4.1");
+  } else if (diDebug) {
+    if (debugStep >= 6 && debugStep <= 10) {
+      snprintf(baris0, 48, "%s Nyala?", NAMA_DBG[debugStep]);
+      snprintf(baris1, 48, "OK=PASS KIR=FAIL");
+    } else if (debugStep == 11) {
+      snprintf(baris0, 48, "Tekan semua 5Btn");
+      snprintf(baris1, 48, "U%dD%dL%dR%dO%d L2s=NO",
+        (dbgBtnMask&8)?1:0, (dbgBtnMask&16)?1:0, (dbgBtnMask&1)?1:0, (dbgBtnMask&2)?1:0, (dbgBtnMask&4)?1:0);
+    } else if (debugStep == 12) {
+      int p = 0, f = 0;
+      for (int i = 0; i < 12; i++) { if (dbgRes[i] == 1) p++; else if (dbgRes[i] == -1) f++; }
+      snprintf(baris0, 48, "HASIL:%2d/12 PASS", p);
+      if (f == 0) snprintf(baris1, 48, "SEMUA PASS! OK");
+      else snprintf(baris1, 48, "%d FAIL  ATAS/BWH", f);
+    } else {
+      int idx = debugStep - 13;
+      snprintf(baris0, 48, "%s", NAMA_DBG[idx]);
+      snprintf(baris1, 48, "%s  OK=tutup", dbgRes[idx]==1 ? "[PASS]" : (dbgRes[idx]==-1 ? "[FAIL]" : "[SKIP]"));
+    }
   } else if (diKalib) {
     if (kalibStep == 0) { snprintf(baris0, 48, "Kalib. Kosong"); snprintf(baris1, 48, "%4d  OK=simpan", nilaiTandon); }
     else if (kalibStep == 1) { snprintf(baris0, 48, "Kalib. Kering"); snprintf(baris1, 48, "%4d  OK=simpan", nilaiMedia); }
@@ -983,12 +1092,13 @@ void tampilLCD() {
       case SET_MUTE_DTK: snprintf(baris0, 48, "21.Durasi Silent");snprintf(baris1, 48, editSetting ? "< %3d dtk >" : "%3d dtk OK", c.muteDtk); break;
       case SET_KALIB:    snprintf(baris0, 48, "22.Kalib. Cepat"); snprintf(baris1, 48, "OK=mulai kalib"); break;
       case SET_TES:      snprintf(baris0, 48, "23.Tes Alat");     snprintf(baris1, 48, "OK=mulai tes"); break;
-      case SET_DEMO:     snprintf(baris0, 48, "24.Mode Demo");    snprintf(baris1, 48, editSetting ? "< %s >" : "%s OK", NAMA_DEMO[demoMode]); break;
-      case SET_RESET:    snprintf(baris0, 48, "25.Reset Default");snprintf(baris1, 48, "OK=reset semua"); break;
-      case SET_KELUAR:   snprintf(baris0, 48, "26.Keluar Menu");  snprintf(baris1, 48, "OK=keluar"); break;
+      case SET_DEBUG:    snprintf(baris0, 48, "24.Debug Test");   snprintf(baris1, 48, "OK=uji PASS/FAIL"); break;
+      case SET_DEMO:     snprintf(baris0, 48, "25.Mode Demo");    snprintf(baris1, 48, editSetting ? "< %s >" : "%s OK", NAMA_DEMO[demoMode]); break;
+      case SET_RESET:    snprintf(baris0, 48, "26.Reset Default");snprintf(baris1, 48, "OK=reset semua"); break;
+      case SET_KELUAR:   snprintf(baris0, 48, "27.Keluar Menu");  snprintf(baris1, 48, "OK=keluar"); break;
     }
   }
-  bool scroll0 = (!sedangIdle && !okDitahan && !portalAktif && !sedangCekAwal && !diKalib && !diTes);
+  bool scroll0 = (!sedangIdle && !okDitahan && !portalAktif && !sedangCekAwal && !diKalib && !diTes && !diDebug);
   bool scroll1 = (!sedangIdle && !okDitahan && !portalAktif && !sedangCekAwal && !diSetting && halUtama == 3);
   cetakBaris(0, baris0, scroll0);
   cetakBaris(1, baris1, scroll1);
