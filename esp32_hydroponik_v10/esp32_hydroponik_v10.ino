@@ -34,7 +34,7 @@ const int PIN_RELAY2    = 13;
 const int PIN_BUZZER    = 25;
 const int PIN_LED_M     = 26;
 const int PIN_LED_H     = 27;
-const int PIN_TOMBOL[3] = {19, 18, 17}; // 0: PREV, 1: NEXT, 2: OK
+const int PIN_TOMBOL[5] = {19, 18, 17, 16, 23}; // 0:KIRI, 1:KANAN, 2:OK, 3:ATAS, 4:BAWAH
 
 // -------------------- KONFIGURASI LOGIKA RELAY & WAKTU -----------------
 const int RELAY_ON  = LOW;
@@ -137,9 +137,10 @@ unsigned long tWifiCoba = 0, tMqttCoba = 0, tPubMqtt = 0;
 unsigned long tKlikOkPertama = 0;
 int jmlKlikOk = 0;
 bool okDitahan = false, okPanjangDieksekusi = false;
-unsigned long tPrevTekan = 0, tNextTekan = 0, tRepeat = 0;
-bool prevDitahan = false, nextDitahan = false;
-bool prevPanjangDone = false, nextPanjangDone = false;
+unsigned long tPrevTekan = 0, tNextTekan = 0, tUpTekan = 0, tDownTekan = 0, tRepeat = 0;
+bool prevDitahan = false, nextDitahan = false, upDitahan = false, downDitahan = false;
+bool prevPanjangDone = false, nextPanjangDone = false, upPanjangDone = false, downPanjangDone = false;
+bool lcdManualOff = false;
 
 // -------------------- FUNGSI BANTU LCD, LED & SUARA ---------------------
 void cetakBaris(int y, const char* teks, bool izinkanScroll = false) {
@@ -273,9 +274,9 @@ void simpanSetting() {
 
 // -------------------- TOMBOL & NAVIGASI ---------------------------------
 int bacaTombol(int i) {
-  static bool stabil[3] = {HIGH, HIGH, HIGH};
-  static bool akhir[3]  = {HIGH, HIGH, HIGH};
-  static unsigned long tDebounce[3] = {0, 0, 0};
+  static bool stabil[5] = {HIGH, HIGH, HIGH, HIGH, HIGH};
+  static bool akhir[5]  = {HIGH, HIGH, HIGH, HIGH, HIGH};
+  static unsigned long tDebounce[5] = {0, 0, 0, 0, 0};
   bool r = digitalRead(PIN_TOMBOL[i]);
   if (r != akhir[i]) { akhir[i] = r; tDebounce[i] = millis(); }
   if (millis() - tDebounce[i] > 30 && r != stabil[i]) {
@@ -381,15 +382,17 @@ void aksiOkTahan3Detik() {
 }
 
 void kelolaTombol() {
-  int prev = bacaTombol(0);
-  int next = bacaTombol(1);
-  int ok   = bacaTombol(2);
+  int prev = bacaTombol(0); // KIRI
+  int next = bacaTombol(1); // KANAN
+  int ok   = bacaTombol(2); // TENGAH (OK)
+  int atas = bacaTombol(3); // ATAS
+  int bwh  = bacaTombol(4); // BAWAH
 
-  if (prev == 1 || next == 1 || ok == 1) {
+  if (prev == 1 || next == 1 || ok == 1 || atas == 1 || bwh == 1) {
     bool baruBangun = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal &&
                        (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
     tAksi = millis();
-    if (!lcdBacklightOn && lcdTerhubung && lcd) { lcd->backlight(); lcdBacklightOn = true; }
+    if (!lcdBacklightOn && !lcdManualOff && lcdTerhubung && lcd) { lcd->backlight(); lcdBacklightOn = true; }
     if (baruBangun) { bunyiKlik(); return; }
   }
 
@@ -400,7 +403,7 @@ void kelolaTombol() {
   if (ok == -1) { okDitahan = false; if (!okPanjangDieksekusi) aksiOkPendek(); }
   if (okDitahan) { tAksi = millis(); return; }
 
-  // Hold PREV/NEXT tracking
+  // Tracking KIRI (0) & KANAN (1)
   if (prev == 1) { prevDitahan = true; prevPanjangDone = false; tPrevTekan = millis(); tRepeat = millis(); }
   if (prev == -1) {
     if (!prevPanjangDone && !sedangCekAwal) {
@@ -424,23 +427,64 @@ void kelolaTombol() {
       else if (diTes) tesStep = (tesStep + 1) % 7;
       else if (!diSetting) halUtama = (halUtama + 1) % 5;
       else if (editSetting) ubahNilaiSetting(1, 1);
-      else menuItem = (menuItem + 1) % JML_SET;
+      else { cfgEdit = cfg; editSetting = true; } // KANAN juga bisa masuk edit
     }
     nextDitahan = false;
   }
 
-  // Accelerated repeat when editing
-  if (diSetting && editSetting && (prevDitahan || nextDitahan)) {
-    unsigned long held = millis() - (prevDitahan ? tPrevTekan : tNextTekan);
+  // Tracking ATAS (3) & BAWAH (4)
+  if (atas == 1) { upDitahan = true; upPanjangDone = false; tUpTekan = millis(); tRepeat = millis(); }
+  if (atas == -1) {
+    if (!upPanjangDone && !sedangCekAwal) {
+      bunyiKlik();
+      if (portalAktif) tutupPortalWifi();
+      else if (diKalib) kalibStep = (kalibStep + 3) % 4;
+      else if (diTes) tesStep = (tesStep + 6) % 7;
+      else if (diSetting && !editSetting) menuItem = (menuItem + JML_SET - 1) % JML_SET;
+      else if (diSetting && editSetting) ubahNilaiSetting(1, 1);
+      else {
+        lcdManualOff = !lcdManualOff;
+        if (lcdTerhubung && lcd) {
+          lcdBacklightOn = !lcdManualOff;
+          if (lcdBacklightOn) lcd->backlight(); else lcd->noBacklight();
+        }
+      }
+    }
+    upDitahan = false;
+  }
+
+  if (bwh == 1) { downDitahan = true; downPanjangDone = false; tDownTekan = millis(); tRepeat = millis(); }
+  if (bwh == -1) {
+    if (!downPanjangDone && !sedangCekAwal) {
+      bunyiKlik();
+      if (portalAktif) tutupPortalWifi();
+      else if (diKalib) kalibStep = (kalibStep + 1) % 4;
+      else if (diTes) tesStep = (tesStep + 1) % 7;
+      else if (diSetting && !editSetting) menuItem = (menuItem + 1) % JML_SET;
+      else if (diSetting && editSetting) ubahNilaiSetting(-1, 1);
+      else halUtama = (halUtama == 4) ? 0 : 4; // Shortcut Statistik / Utama
+    }
+    downDitahan = false;
+  }
+
+  // Accelerated repeat (KIRI/KANAN/ATAS/BAWAH di Setting)
+  if (diSetting && (prevDitahan || nextDitahan || upDitahan || downDitahan)) {
+    unsigned long tStart = prevDitahan ? tPrevTekan : (nextDitahan ? tNextTekan : (upDitahan ? tUpTekan : tDownTekan));
+    unsigned long held = millis() - tStart;
     unsigned long interval = (held > 1500) ? 50 : 140;
     int mult = (held > 1500) ? 4 : 1;
     if (held > 400 && millis() - tRepeat >= interval) {
       tRepeat = millis();
-      ubahNilaiSetting(prevDitahan ? -1 : 1, mult);
+      if (editSetting) {
+        int dir = (nextDitahan || upDitahan) ? 1 : -1;
+        ubahNilaiSetting(dir, mult);
+      } else if (upDitahan || downDitahan) {
+        menuItem = (menuItem + JML_SET + (downDitahan ? 1 : -1)) % JML_SET;
+      }
     }
   }
 
-  // Hold PREV 1.5s in setting/kalib/tes = Batal tanpa simpan
+  // Tahan KIRI 1.5s di Setting/Kalib/Tes = Batal tanpa simpan
   if ((diSetting || diKalib || diTes) && prevDitahan && !prevPanjangDone && (millis() - tPrevTekan >= 1500)) {
     prevPanjangDone = true;
     editSetting = false; diSetting = false; diKalib = false; diTes = false;
@@ -449,17 +493,27 @@ void kelolaTombol() {
     return;
   }
 
-  // Hold PREV 2s = Mute Buzzer; Hold NEXT 2s = Mute Buzzer & LED (only when alarm active on main screen)
-  if (!diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal && alarmAktif != 0) {
-    if (prevDitahan && !prevPanjangDone && (millis() - tPrevTekan >= 2000)) {
-      prevPanjangDone = true;
-      alarmDiam |= (alarmAktif & ALM_KRUSIAL); buzzerSnooze = false;
-      noTone(PIN_BUZZER); frekLama = 0; tone(PIN_BUZZER, 900, 120);
+  // Shortcut layar utama: Tahan ATAS 2s = Setup WiFi AP; Tahan BAWAH 2s = Kalibrasi Cepat
+  if (!diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal) {
+    if (upDitahan && !upPanjangDone && (millis() - tUpTekan >= 2000)) {
+      upPanjangDone = true; lcdManualOff = false;
+      tone(PIN_BUZZER, 1600, 150); mulaiPortalWifi(); return;
     }
-    if (nextDitahan && !nextPanjangDone && (millis() - tNextTekan >= 2000)) {
-      nextPanjangDone = true;
-      alarmDiam |= (alarmAktif & ALM_KRUSIAL); ledDiam |= alarmAktif; buzzerSnooze = false;
-      noTone(PIN_BUZZER); frekLama = 0; tone(PIN_BUZZER, 700, 120);
+    if (downDitahan && !downPanjangDone && (millis() - tDownTekan >= 2000)) {
+      downPanjangDone = true; diKalib = true; kalibStep = 0;
+      tone(PIN_BUZZER, 1400, 150); return;
+    }
+    if (alarmAktif != 0) {
+      if (prevDitahan && !prevPanjangDone && (millis() - tPrevTekan >= 2000)) {
+        prevPanjangDone = true;
+        alarmDiam |= (alarmAktif & ALM_KRUSIAL); buzzerSnooze = false;
+        noTone(PIN_BUZZER); frekLama = 0; tone(PIN_BUZZER, 900, 120);
+      }
+      if (nextDitahan && !nextPanjangDone && (millis() - tNextTekan >= 2000)) {
+        nextPanjangDone = true;
+        alarmDiam |= (alarmAktif & ALM_KRUSIAL); ledDiam |= alarmAktif; buzzerSnooze = false;
+        noTone(PIN_BUZZER); frekLama = 0; tone(PIN_BUZZER, 700, 120);
+      }
     }
   }
 
@@ -821,7 +875,7 @@ void tampilLCD() {
   char baris0[48] = "", baris1[48] = "";
   bool sedangIdle = (cfg.idleDtk > 0 && !diSetting && !diKalib && !diTes && !portalAktif && !sedangCekAwal && !okDitahan &&
                     (millis() - tAksi >= (unsigned long)cfg.idleDtk * 1000UL));
-  bool mauBacklight = !(sedangIdle && (cfg.idleMode == 0 || cfg.idleMode == 2));
+  bool mauBacklight = !lcdManualOff && !(sedangIdle && (cfg.idleMode == 0 || cfg.idleMode == 2));
   if (lcdTerhubung && lcd && mauBacklight != lcdBacklightOn) {
     lcdBacklightOn = mauBacklight;
     if (lcdBacklightOn) lcd->backlight(); else lcd->noBacklight();
@@ -846,7 +900,7 @@ void tampilLCD() {
     else if (tesStep == 2) { snprintf(baris0, 48, "Tes Buzzer"); snprintf(baris1, 48, "OK=bunyi beep"); }
     else if (tesStep == 3) { snprintf(baris0, 48, "Tes LED Merah"); snprintf(baris1, 48, "%s  OK=ubah", tesLedM?"ON ":"OFF"); }
     else if (tesStep == 4) { snprintf(baris0, 48, "Tes LED Hijau"); snprintf(baris1, 48, "%s  OK=ubah", tesLedH?"ON ":"OFF"); }
-    else if (tesStep == 5) { snprintf(baris0, 48, "Tes Tombol"); snprintf(baris1, 48, "P:%d N:%d O:%d", !digitalRead(PIN_TOMBOL[0]), !digitalRead(PIN_TOMBOL[1]), !digitalRead(PIN_TOMBOL[2])); }
+    else if (tesStep == 5) { snprintf(baris0, 48, "Tes 5 Tombol"); snprintf(baris1, 48, "U%dD%dL%dR%dO%d", !digitalRead(PIN_TOMBOL[3]), !digitalRead(PIN_TOMBOL[4]), !digitalRead(PIN_TOMBOL[0]), !digitalRead(PIN_TOMBOL[1]), !digitalRead(PIN_TOMBOL[2])); }
     else { snprintf(baris0, 48, "Keluar Tes Alat"); snprintf(baris1, 48, "OK=keluar"); }
   } else if (sedangIdle) {
     struct tm ti; bool adaJam = getLocalTime(&ti, 5);

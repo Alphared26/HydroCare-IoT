@@ -33,18 +33,23 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 - **Tampilan LCD:** Jika lebih dari 1 error terjadi bersamaan, baris 0 otomatis menampilkan running text seluruh error aktif (`BAHAYA(n): ...`).
 - **LED & Buzzer:** Jika >= 2 alarm krusial aktif bersamaan, LED Merah berkedip ultra-cepat (`80 ms`). Jika muncul alarm krusial baru saat mode Silent (`snooze`), snooze otomatis dibatalkan agar buzzer berbunyi kembali.
 
-### Fungsi Tombol Fisik (Bebas Tabrakan)
+### Fungsi 5 Tombol Navigasi (D-Pad, Bebas Tabrakan)
 
-| Tombol | Aksi | Fungsi |
-|---|---|---|
-| `PREV` / `NEXT` | Tekan 1x | Pindah halaman LCD / geser menu / ubah nilai setting |
-| `PREV` / `NEXT` | Tahan (saat edit nilai) | Auto-repeat cepat untuk mempercepat pengaturan angka |
-| `PREV` | Tahan 1,5 detik (di menu/tes/kalib) | **Batal / keluar** tanpa menyimpan perubahan |
-| `OK` | Tahan 3 detik | Masuk atau keluar **Menu Pengaturan** (selalu aktif walau ada alarm) |
-| `OK` | Tekan 1x (saat alarm krusial) | **Silent buzzer sementara** (snooze sesuai `Durasi Silent`, LED tetap kedip) |
-| `PREV` | Tahan 2 detik (saat alarm) | **Matikan buzzer permanen** sampai error selesai (LED tetap kedip) |
-| `NEXT` | Tahan 2 detik (saat alarm) | **Matikan buzzer & LED** sampai error selesai (LCD tetap tampilkan error) |
-| `OK` | Tekan 3x cepat (< 1,2 dtk) | Buka **Portal Setup WiFi AP** (`HydroCare-Setup` / `192.168.4.1`) |
+| Tombol | GPIO | Aksi | Fungsi |
+|---|---|---|---|
+| `KIRI` / `KANAN` | 19 / 18 | Tekan 1x | Geser halaman LCD / kurang-tambah nilai setting (`KANAN` di menu = masuk edit) |
+| `ATAS` / `BAWAH` | 16 / 23 | Tekan 1x (di menu) | Naik / turun daftar menu setting |
+| `ATAS` | 16 | Tekan 1x (layar utama) | Nyala / matikan backlight LCD manual |
+| `ATAS` | 16 | Tahan 2 detik (layar utama) | Buka **Portal Setup WiFi AP** (`HydroCare-Setup` / `192.168.4.1`) |
+| `BAWAH` | 23 | Tekan 1x (layar utama) | Shortcut langsung ke **Halaman Statistik** |
+| `BAWAH` | 23 | Tahan 2 detik (layar utama) | Shortcut langsung ke **Kalibrasi Cepat** |
+| `KIRI` / `KANAN` / `ATAS` / `BAWAH` | - | Tahan (saat di menu/edit) | Auto-repeat cepat untuk geser menu & ubah angka |
+| `KIRI` | 19 | Tahan 1,5 detik (di menu/tes/kalib) | **Batal / keluar** tanpa menyimpan perubahan |
+| `OK` (Tengah) | 17 | Tahan 3 detik | Masuk atau keluar **Menu Pengaturan** (selalu aktif walau ada alarm) |
+| `OK` (Tengah) | 17 | Tekan 1x (saat alarm krusial) | **Silent buzzer sementara** (snooze sesuai `Durasi Silent`, LED tetap kedip) |
+| `KIRI` | 19 | Tahan 2 detik (saat alarm) | **Matikan buzzer permanen** sampai error selesai (LED tetap kedip) |
+| `KANAN` | 18 | Tahan 2 detik (saat alarm) | **Matikan buzzer & LED** sampai error selesai (LCD tetap tampilkan error) |
+| `OK` (Tengah) | 17 | Tekan 3x cepat (< 1,2 dtk) | Buka **Portal Setup WiFi AP** (`HydroCare-Setup` / `192.168.4.1`) |
 
 ### Kode Pola LED & Buzzer
 
@@ -78,8 +83,10 @@ Sistem pemantauan dan kendali hidroponik otomatis berbasis ESP32 dan MQTT dengan
 | Buzzer Pasif | GPIO 25 |
 | LED Merah (+220 ohm) | GPIO 26 |
 | LED Hijau (+220 ohm) | GPIO 27 |
-| Tombol PREV / NEXT / OK (active LOW ke GND) | GPIO 19 / 18 / 17 |
+| Tombol KIRI / KANAN / OK / ATAS / BAWAH (active LOW ke GND) | GPIO 19 / 18 / 17 / 16 / 23 |
 | LCD 16x2 I2C (SDA / SCL) | GPIO 21 / 22 |
+
+Skema wiring lengkap (5 tombol + 2 step-down LM2596 terpisah untuk pompa & ESP32) tersedia di `wiring-hidroponik-5tombol.png`.
 
 ## Topik & Format MQTT
 
